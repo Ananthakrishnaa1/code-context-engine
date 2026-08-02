@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - run: dotnet restore CodeContextEngine/CodeContextEngine.csproj
+      - run: dotnet build CodeContextEngine/CodeContextEngine.csproj --configuration Release --no-restore
+      - run: dotnet test CodeContextEngine.Tests/CodeContextEngine.Tests.csproj --configuration Release
+      - name: Fail on vulnerable dependencies
+        shell: bash
+        run: |
+          dotnet list CodeContextEngine/CodeContextEngine.csproj package --vulnerable --include-transitive --format json > vulnerable-packages.json
+          cat vulnerable-packages.json
+          if grep -q '"severity"' vulnerable-packages.json; then
+            echo "Vulnerable dependencies were reported."
+            exit 1
+          fi

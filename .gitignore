@@ -1,0 +1,4 @@
+**/bin/
+**/obj/
+.code-context/
+**/.code-context/
