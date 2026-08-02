@@ -6,6 +6,7 @@ namespace CodeContextEngine.Tests;
 public sealed class CodeContextEngineServiceTests : IAsyncLifetime
 {
     private readonly string _workspace = Path.Combine(Path.GetTempPath(), "code-context-engine-tests", Guid.NewGuid().ToString("N"));
+    private readonly string _secondWorkspace = Path.Combine(Path.GetTempPath(), "code-context-engine-tests", Guid.NewGuid().ToString("N"));
     private CodeContextEngineService _engine = null!;
 
     public async Task InitializeAsync()
@@ -18,6 +19,9 @@ public sealed class CodeContextEngineServiceTests : IAsyncLifetime
         var options = Options.Create(new EngineOptions { DatabasePath = Path.Combine(_workspace, "index", "engine.db") });
         _engine = new CodeContextEngineService(new SqliteIndexStore(options), options, NullLogger<CodeContextEngineService>.Instance);
         await _engine.IndexPathAsync(_workspace);
+        Directory.CreateDirectory(_secondWorkspace);
+        await File.WriteAllTextAsync(Path.Combine(_secondWorkspace, "Warehouse.cs"), "namespace Warehouse; public sealed class WarehouseService { public void Receive() { } }");
+        await _engine.IndexPathAsync(_secondWorkspace);
     }
 
     [Fact]
@@ -28,6 +32,7 @@ public sealed class CodeContextEngineServiceTests : IAsyncLifetime
         var ignored = await _engine.FindSymbolsAsync(_workspace, "ShouldNotBeIndexed");
 
         Assert.Contains(symbols, symbol => symbol.Path == "Services.cs" && symbol.Kind == "Class");
+        Assert.All(symbols, symbol => Assert.Equal(_workspace, symbol.RepositoryRoot));
         Assert.Contains(callers, symbol => symbol.QualifiedName.Contains("OrderService.Place", StringComparison.Ordinal));
         Assert.Empty(ignored);
     }
@@ -53,9 +58,21 @@ public sealed class CodeContextEngineServiceTests : IAsyncLifetime
         Assert.Contains(traces, trace => trace.Id == result.TraceId && trace.Tool == "build_context");
     }
 
+    [Fact]
+    public async Task Selects_the_best_repository_when_the_symbol_is_unique()
+    {
+        var selection = await _engine.ResolveRepositoryAsync("WarehouseService");
+        var symbols = await _engine.FindSymbolsAsync(null, "WarehouseService");
+
+        Assert.Equal(_secondWorkspace, selection.Repository?.RootPath);
+        Assert.True(selection.Confidence >= 1_000);
+        Assert.Contains(symbols, symbol => symbol.Path == "Warehouse.cs");
+    }
+
     public Task DisposeAsync()
     {
         if (Directory.Exists(_workspace)) Directory.Delete(_workspace, recursive: true);
+        if (Directory.Exists(_secondWorkspace)) Directory.Delete(_secondWorkspace, recursive: true);
         return Task.CompletedTask;
     }
 }

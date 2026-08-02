@@ -25,6 +25,8 @@ flowchart LR
 
 The engine uses hash-based incremental indexing: unchanged files are skipped, changed files are re-analyzed, and deleted, ignored, unreadable, or oversized entries are removed from the persisted index. After the first index, a local file watcher automatically debounces `.cs` changes and refreshes the affected repository.
 
+For an organization-wide Azure DevOps deployment that indexes approved `main` branches and serves authenticated MCP clients, see the [central-service implementation design](docs/AZURE_DEVOPS_CENTRAL_SERVICE_IMPLEMENTATION.md).
+
 ## See it in action
 
 ### 1. Dashboard overview
@@ -79,6 +81,7 @@ The MCP tool picker exposes the `CodeContextEngine` server and its tools. Enable
 | Tool | Use in chat |
 | --- | --- |
 | `search_code` | Find code by keywords or identifiers. |
+| `resolve_repository` | Select the most likely repository for a symbol, path, or task. |
 | `find_symbol` | Locate a type, method, property, or qualified symbol. |
 | `find_references` | Find callers, implementations, and inheritance references. |
 | `get_related_files` | Discover files connected to a source file. |
@@ -278,6 +281,7 @@ curl -X POST http://127.0.0.1:7071/api/dashboard/repositories/1/reindex
 | Tool | Use it to |
 | --- | --- |
 | `search_code` | Search indexed source by keywords or identifiers. |
+| `resolve_repository` | Identify the most likely indexed repository for a request. |
 | `find_symbol` | Locate types, methods, and properties. |
 | `find_references` | Find call, inheritance, and implementation references. |
 | `get_related_files` | Discover files related to a source file. |
@@ -285,7 +289,9 @@ curl -X POST http://127.0.0.1:7071/api/dashboard/repositories/1/reindex
 | `get_change_impact` | Identify files potentially affected by a change. |
 | `build_context` | Produce ranked, token-bounded snippets for an engineering task. |
 
-When exactly one repository is registered, the tools select it automatically. With multiple repositories, provide `repositoryRoot` to select the target repository.
+MCP retrieval tools never use the AI client's current workspace path. When more than one repository is registered, the engine selects a clear best match from repository name, indexed symbols, and code search. Use `resolve_repository` to inspect the decision or `list_repositories` when it is ambiguous; then mention the repository name in the prompt. If evidence is tied or weak, the engine fails safely rather than searching the wrong codebase.
+
+Every `search_code`, `find_symbol`, and relationship result includes the indexed repository name, its root path, and an absolute source path. AI clients must treat this returned source location as authoritative instead of assuming that a same-named file in the open workspace belongs to the indexed repository.
 
 ## Connect an AI client
 
@@ -330,6 +336,12 @@ Reload VS Code, run **MCP: List Servers**, start `code-context-engine`, and sele
 
 > A workspace-level `.vscode/mcp.json` is only discovered relative to the folder opened in VS Code. Choose **Global** in the MCP UI if you want the server available across workspaces.
 
+### Enforce MCP-only repository research in VS Code
+
+This repository includes a custom VS Code agent at [`.github/agents/code-context-research.agent.md`](.github/agents/code-context-research.agent.md). Select **Code Context Research** from the Copilot Chat agent picker for repository questions. Its tool set contains only `code-context-engine/*`, so Copilot cannot fall back to workspace search, file reads, terminal commands, or built-in codebase tools.
+
+The agent is workspace-scoped by default. To use it in every VS Code workspace, copy the file to `~/.copilot/agents/`, or configure VS Code's `chat.agentFilesLocations` setting to include this repository's `.github/agents` folder. Ensure the `code-context-engine` MCP server is enabled globally; if it is unavailable, the agent reports that condition instead of searching the open workspace.
+
 ### Stdio mode
 
 Use stdio when the client should launch the server process itself:
@@ -349,6 +361,12 @@ CodeContextEngine/.code-context/code-context.db
 ```
 
 The database is ignored by Git and remains on the local machine. It stores indexed source content to support local FTS retrieval, so treat `.code-context/code-context.db` as sensitive repository data. The default HTTP listener is loopback-only.
+
+### Querying an index after the local repository is unavailable
+
+After a repository has been successfully indexed, its original folder does **not** need to remain available for Code Context Engine to answer code questions. The local database stores the indexed symbols, relationships, search documents, and source content required to return implementation snippets and build context.
+
+This means an MCP client can still use `find_symbol`, `search_code`, `find_references`, and `build_context` when the registered repository has been moved, deleted, or is on an unavailable drive. Results represent the **last successfully indexed version**: the engine cannot detect changes or re-index until the repository is available again, and a returned absolute source path may no longer exist on disk. Keep the indexed timestamp in mind when using those results.
 
 For an extra local safeguard, set a dashboard write key before starting the server. Read-only dashboard endpoints and MCP retrieval remain available; repository registration, re-indexing, session deletion, and the native folder picker must include the header below.
 
