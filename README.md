@@ -42,6 +42,7 @@ Open `http://127.0.0.1:7071/` to see the local operations dashboard. The overvie
 - Last indexed timestamp and index version for every repository.
 - An accessible animated status while a manual or watched index job is running.
 - Recent query traces with tool name, query, candidate count, and latency.
+- A dependency graph with indexed-symbol quick search, relationship colours, node inspection, depth expansion, and zoomable/scrollable canvas space.
 
 The dashboard is intended for operators and developers who want to confirm that a repository is indexed before asking an AI assistant to use it.
 
@@ -223,7 +224,7 @@ The engine also records selected files, estimated tokens, candidate count, and l
 | --- | --- |
 | C# and XAML indexing | Source scanning with generated/build output exclusions. |
 | Project-aware semantic and markup analysis | MSBuildWorkspace-resolved C# types, methods, properties, inheritance, implementations, and method calls across project references; XAML views, named elements, bindings, event handlers, and code-behind links. |
-| Relationship graph | Calls, inheritance, implementation, and bounded dependency traversal. |
+| Interactive dependency graph | Search indexed symbols, then visualize calls, inheritance, implementations, XAML/code-behind links, and bounded dependency traversal. |
 | Hybrid retrieval | FTS5 keyword search blended with local Ollama vector similarity, plus symbol and relationship lookup. |
 | Context assembly | Ranked snippets constrained by an explicit token budget. |
 | Explainability | Query traces with candidates, selected files, latency, and token estimates. |
@@ -310,6 +311,15 @@ This mode never sends source to GitHub, Azure DevOps, or any other remote servic
 4. Click **Re-index**.
 
 After the first index, local `.cs` and `.xaml` changes are picked up automatically (with a short debounce). **Re-index** remains useful when you change ignore rules or want to force an immediate refresh. Hashing ensures unchanged files are skipped.
+
+### Explore a dependency graph
+
+1. Open **Dependency graph** in the dashboard.
+2. Select an indexed repository.
+3. Type a type, method, or property name in **Search indexed symbols** and choose a result. Results show the qualified name, source path, and line number so a file path does not need to be guessed as a graph seed.
+4. Choose the traversal depth and select **Explore graph**.
+
+The graph distinguishes relationship types by colour. Select a node to inspect its declaration details, then use **Expand from here** to make it the new focus. The `+` and `−` controls resize the canvas; use scrollbars to navigate a larger graph. The initially selected symbol is shown even if it has no indexed relationships.
 
 ### Project-aware C# indexing
 
@@ -485,7 +495,7 @@ The reference architecture is documented in [Comprehensive_Code_Context_Engine_A
 ## Roadmap
 
 - Cross-language analyzers.
-- Rich graph visualization and comparative ranking experiments.
+- Comparative ranking experiments.
 - Authentication, RBAC, encrypted-at-rest storage, audit retention policy, and enterprise deployment controls.
 
 ## Author
