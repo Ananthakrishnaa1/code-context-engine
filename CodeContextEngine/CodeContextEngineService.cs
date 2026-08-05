@@ -181,7 +181,33 @@ public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotP
         if (string.IsNullOrWhiteSpace(task)) throw new ArgumentException("Task is required.", nameof(task));
         tokenBudget = Math.Clamp(tokenBudget, 256, 24_000);
         var repository = await RequireRepositoryAsync(repositoryRoot, task, cancellationToken); var clock = Stopwatch.StartNew();
-        var candidates = await store.SearchAsync(repository.Id, task, 24, cancellationToken); var selected = new List<ContextSnippet>(); var used = 0;
+        var candidates = new List<CodeSearchResult>();
+        foreach (var path in ExtractSourcePathCandidates(task))
+        {
+            if (!string.IsNullOrWhiteSpace(await store.GetFileContentAsync(repository.Id, path, cancellationToken)))
+                candidates.Add(new CodeSearchResult(path, string.Empty, double.MaxValue, DateTimeOffset.UtcNow));
+        }
+        candidates.AddRange(await store.SearchAsync(repository.Id, task, 24, cancellationToken));
+        candidates = candidates
+            .GroupBy(candidate => candidate.Path, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.OrderByDescending(candidate => candidate.Score).First())
+            .OrderByDescending(candidate => candidate.Score)
+            .ToList();
+        if (candidates.Count == 0)
+        {
+            // A task commonly combines a precise identifier/path with words that do not occur in source. FTS uses
+            // AND semantics, so retry individual meaningful terms to build useful context rather than returning none.
+            var fallbackCandidates = new List<CodeSearchResult>();
+            foreach (var term in ExtractRepositorySelectionTerms(task))
+                fallbackCandidates.AddRange(await store.SearchAsync(repository.Id, term, 6, cancellationToken));
+            candidates = fallbackCandidates
+                .GroupBy(candidate => candidate.Path, StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.OrderByDescending(candidate => candidate.Score).First())
+                .OrderByDescending(candidate => candidate.Score)
+                .Take(24)
+                .ToList();
+        }
+        var selected = new List<ContextSnippet>(); var used = 0;
         foreach (var candidate in candidates.OrderByDescending(x => x.Score))
         {
             var content = await store.GetFileContentAsync(repository.Id, candidate.Path, cancellationToken);
@@ -233,6 +259,7 @@ public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotP
     private async Task<IReadOnlyList<ScoredRepository>> ScoreRepositoriesAsync(string query, CancellationToken cancellationToken)
     {
         var repositories = await store.GetRepositoriesAsync(cancellationToken);
+        var identifierTerms = ExtractRepositorySelectionTerms(query);
         var scored = new List<ScoredRepository>();
         foreach (var repository in repositories)
         {
@@ -258,6 +285,22 @@ public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotP
             }
             catch (ArgumentException) { /* A path or punctuation-only hint can still be resolved by symbols/name. */ }
 
+            // Natural-language requests usually contain a source path plus prose. An FTS query requires every
+            // word, so "Read Models/Customer.cs and extract properties" can have no exact FTS hit even though
+            // Customer is unique to one repository. Add bounded evidence from meaningful identifiers instead.
+            foreach (var term in identifierTerms)
+            {
+                try
+                {
+                    if ((await store.SearchAsync(repository.Id, term, 1, cancellationToken)).Count > 0)
+                    {
+                        score += 20;
+                        reasons.Add($"indexed identifier '{term}'");
+                    }
+                }
+                catch (ArgumentException) { /* Ignore malformed individual terms. */ }
+            }
+
             if (score > 0) scored.Add(new ScoredRepository(repository, score, string.Join(", ", reasons)));
         }
         return scored.OrderByDescending(candidate => candidate.Score).ThenBy(candidate => candidate.Repository.Name, StringComparer.OrdinalIgnoreCase).ToArray();
@@ -270,6 +313,25 @@ public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotP
         // Equal/near-equal evidence is not safe enough to silently search the wrong repository.
         return candidates[0].Score >= candidates[1].Score + 25 ? candidates[0] : null;
     }
+
+    private static readonly HashSet<string> RepositorySelectionNoiseWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "and", "are", "class", "code", "definition", "definitions", "extract", "file", "for", "from",
+        "get", "inspect", "model", "models", "properties", "property", "read", "source", "the", "with"
+    };
+
+    private static string[] ExtractRepositorySelectionTerms(string value) => Regex.Matches(value, "[\\p{L}_][\\p{L}\\p{N}_]{2,}")
+        .Select(match => match.Value)
+        .Where(term => !RepositorySelectionNoiseWords.Contains(term))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .Take(6)
+        .ToArray();
+
+    private static string[] ExtractSourcePathCandidates(string value) => Regex.Matches(value, "(?:[\\p{L}\\p{N}_.-]+[/\\\\])+[\\p{L}\\p{N}_.-]+\\.(?:cs|xaml)", RegexOptions.IgnoreCase)
+        .Select(match => match.Value.Trim().Trim('/', '\\').Replace('\\', '/'))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .Take(4)
+        .ToArray();
 
     private async Task<IReadOnlyList<RelationshipRecord>> ExpandRelationsAsync(long repositoryId, string seed, int depth, CancellationToken cancellationToken)
     {

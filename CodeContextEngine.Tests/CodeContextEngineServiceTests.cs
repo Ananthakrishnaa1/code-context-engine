@@ -129,6 +129,16 @@ public sealed class CodeContextEngineServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Builds_context_after_selecting_a_repository_from_a_source_path()
+    {
+        var result = await _engine.BuildContextAsync(null, "Read Services.cs and extract OrderService property definitions", 1_500);
+
+        Assert.Equal(_workspace, result.Repository);
+        Assert.NotEmpty(result.Snippets);
+        Assert.Equal("Services.cs", result.Snippets[0].Path);
+    }
+
+    [Fact]
     public async Task Selects_the_best_repository_when_the_symbol_is_unique()
     {
         var selection = await _engine.ResolveRepositoryAsync("WarehouseService");

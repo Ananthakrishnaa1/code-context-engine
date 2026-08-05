@@ -72,7 +72,7 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options) : IIndexSt
         finally { _schemaLock.Release(); }
     }
 
-    /// <summary>Checks that the local database can be opened and passes SQLite's integrity check.</summary>
+    /// <summary>Checks that the local database can be opened without competing with active FTS indexing work.</summary>
     public async Task<bool> IsHealthyAsync(CancellationToken cancellationToken)
     {
         try
@@ -81,8 +81,8 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options) : IIndexSt
             await using var connection = Open();
             await connection.OpenAsync(cancellationToken);
             var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA integrity_check;";
-            return string.Equals(await command.ExecuteScalarAsync(cancellationToken) as string, "ok", StringComparison.OrdinalIgnoreCase);
+            command.CommandText = "SELECT 1;";
+            return (await command.ExecuteScalarAsync(cancellationToken)) is 1L;
         }
         catch (SqliteException) { return false; }
         catch (IOException) { return false; }
@@ -336,7 +336,7 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options) : IIndexSt
     private static async Task<RepositoryRecord?> GetRepositoryByRootAsync(SqliteConnection connection, string root, CancellationToken ct) { var command = connection.CreateCommand(); command.CommandText = "SELECT Id,Name,RootPath,SourceMode,RequestedRevision,CreatedUtc,UpdatedUtc,LastIndexedUtc,LastIndexedRevision,IndexVersion FROM Repositories WHERE RootPath=$root"; command.Parameters.AddWithValue("$root", root); await using var reader = await command.ExecuteReaderAsync(ct); return await reader.ReadAsync(ct) ? ReadRepository(reader) : null; }
     private static async Task<RepositoryRecord?> GetRepositoryAsync(SqliteConnection connection, long id, CancellationToken ct) { var command = connection.CreateCommand(); command.CommandText = "SELECT Id,Name,RootPath,SourceMode,RequestedRevision,CreatedUtc,UpdatedUtc,LastIndexedUtc,LastIndexedRevision,IndexVersion FROM Repositories WHERE Id=$id"; command.Parameters.AddWithValue("$id", id); await using var reader = await command.ExecuteReaderAsync(ct); return await reader.ReadAsync(ct) ? ReadRepository(reader) : null; }
     private SqliteConnection Open() => new(_connectionString);
-    private static string CreateConnectionString(string databasePath) { var full = Path.GetFullPath(databasePath); Directory.CreateDirectory(Path.GetDirectoryName(full) ?? throw new InvalidOperationException("Database path must include a directory.")); return new SqliteConnectionStringBuilder { DataSource = full, Mode = SqliteOpenMode.ReadWriteCreate, Cache = SqliteCacheMode.Shared, ForeignKeys = true }.ToString(); }
+    private static string CreateConnectionString(string databasePath) { var full = Path.GetFullPath(databasePath); Directory.CreateDirectory(Path.GetDirectoryName(full) ?? throw new InvalidOperationException("Database path must include a directory.")); return new SqliteConnectionStringBuilder { DataSource = full, Mode = SqliteOpenMode.ReadWriteCreate, Cache = SqliteCacheMode.Private, DefaultTimeout = 5, ForeignKeys = true }.ToString(); }
     private static string NormalizeRoot(string rootPath) { var full = Path.GetFullPath(rootPath); if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"Repository root does not exist: {full}"); return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
     private static string ToFtsQuery(string query) { var terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(term => new string(term.Where(char.IsLetterOrDigit).ToArray())).Where(term => term.Length > 0).Take(12).ToArray(); if (terms.Length == 0) throw new ArgumentException("Query must contain at least one letter or digit.", nameof(query)); return string.Join(" AND ", terms.Select(term => $"\"{term.Replace("\"", string.Empty, StringComparison.Ordinal)}\"*")); }
     private static string EscapeLike(string value) => value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("%", "\\%", StringComparison.Ordinal).Replace("_", "\\_", StringComparison.Ordinal);
