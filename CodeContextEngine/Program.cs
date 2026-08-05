@@ -78,6 +78,7 @@ dashboard.MapGet("/query-traces", async (int? limit, ICodeContextEngine engine, 
 dashboard.MapGet("/symbols", async (string repositoryRoot, string? query, int? limit, ICodeContextEngine engine, CancellationToken ct) =>
     Results.Ok(await engine.FindSymbolsAsync(repositoryRoot, query ?? string.Empty, limit ?? 25, ct)));
 dashboard.MapGet("/graph", async (string repositoryRoot, string symbol, int? depth, ICodeContextEngine engine, CancellationToken ct) => Results.Ok(await engine.GetGraphAsync(repositoryRoot, symbol, depth ?? 2, ct)));
+dashboard.MapGet("/visualizations", async (string repositoryRoot, ICodeContextEngine engine, CancellationToken ct) => Results.Ok(await engine.GetVisualizationDataAsync(repositoryRoot, ct)));
 dashboard.MapGet("/sessions", async (ICodeContextEngine engine, CancellationToken ct) => Results.Ok(await engine.GetSessionsAsync(ct)));
 dashboard.MapDelete("/sessions/{id}", async (string id, ICodeContextEngine engine, CancellationToken ct) => await engine.ClearSessionAsync(id, ct) ? Results.NoContent() : Results.NotFound());
 

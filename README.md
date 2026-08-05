@@ -43,6 +43,7 @@ Open `http://127.0.0.1:7071/` to see the local operations dashboard. The overvie
 - An accessible animated status while a manual or watched index job is running.
 - Recent query traces with tool name, query, candidate count, and latency.
 - A dependency graph with indexed-symbol quick search, relationship colours, node inspection, depth expansion, and zoomable/scrollable canvas space.
+- Architecture views: a symbol-sized code map, direct change-impact heat map, cross-module coupling, a relationship Sankey flow, and drillable codebase anatomy.
 
 The dashboard is intended for operators and developers who want to confirm that a repository is indexed before asking an AI assistant to use it.
 
@@ -225,6 +226,7 @@ The engine also records selected files, estimated tokens, candidate count, and l
 | C# and XAML indexing | Source scanning with generated/build output exclusions. |
 | Project-aware semantic and markup analysis | MSBuildWorkspace-resolved C# types, methods, properties, inheritance, implementations, and method calls across project references; XAML views, named elements, bindings, event handlers, and code-behind links. |
 | Interactive dependency graph | Search indexed symbols, then visualize calls, inheritance, implementations, XAML/code-behind links, and bounded dependency traversal. |
+| Architecture views | A code map, direct relationship impact ranking, cross-module coupling, a relationship Sankey flow, and a drillable folder → file → symbol anatomy view—built entirely from the local index. |
 | Hybrid retrieval | FTS5 keyword search blended with local Ollama vector similarity, plus symbol and relationship lookup. |
 | Context assembly | Ranked snippets constrained by an explicit token budget. |
 | Explainability | Query traces with candidates, selected files, latency, and token estimates. |
@@ -319,7 +321,7 @@ After the first index, local `.cs` and `.xaml` changes are picked up automatical
 3. Type a type, method, or property name in **Search indexed symbols** and choose a result. Results show the qualified name, source path, and line number so a file path does not need to be guessed as a graph seed.
 4. Choose the traversal depth and select **Explore graph**.
 
-The graph distinguishes relationship types by colour. Select a node to inspect its declaration details, then use **Expand from here** to make it the new focus. The `+` and `−` controls resize the canvas; use scrollbars to navigate a larger graph. The initially selected symbol is shown even if it has no indexed relationships.
+The graph is rendered locally with Cytoscape.js and ELK's layered layout, which avoids node/edge-label collisions and provides pan/zoom interaction. It distinguishes relationship types by colour. Select a node to inspect its declaration details, then use **Expand from here** to make it the new focus. The `+`, `−`, and reset controls zoom or fit the graph to the viewport. The initially selected symbol is shown even if it has no indexed relationships.
 
 ### Project-aware C# indexing
 

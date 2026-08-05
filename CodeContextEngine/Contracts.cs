@@ -15,6 +15,9 @@ public sealed record QueryTraceRecord(string Id, long RepositoryId, string Tool,
 public sealed record SessionRecord(string Id, long RepositoryId, string Task, DateTimeOffset CreatedUtc, DateTimeOffset ExpiresUtc, string? PinnedSymbols);
 public sealed record DashboardSummary(int RepositoryCount, long FileCount, long SymbolCount, long RelationshipCount, long FailedJobs, int ActiveSessions, DateTimeOffset? LastIndexedUtc);
 public sealed record GraphResult(IReadOnlyList<SymbolRecord> Nodes, IReadOnlyList<RelationshipRecord> Edges);
+public sealed record FileStructureMetric(string Path, int SymbolCount, int OutgoingRelationships, int IncomingRelationships, IReadOnlyList<string> Symbols);
+public sealed record ModuleDependencyMetric(string SourceModule, string TargetModule, string Kind, int RelationshipCount);
+public sealed record VisualizationData(IReadOnlyList<FileStructureMetric> Files, IReadOnlyList<ModuleDependencyMetric> ModuleDependencies);
 public sealed record RepositorySelection(RepositoryRecord? Repository, string Query, int Confidence, IReadOnlyList<RepositoryMatch> Candidates, string Summary);
 public sealed record RepositoryMatch(long RepositoryId, string Name, string RootPath, int Score, string Reason);
 public sealed record SourceSnapshot(string RootPath, string? Revision = null, bool IsTemporary = false);
@@ -46,6 +49,8 @@ public interface IIndexStore
     Task<string?> GetFileContentAsync(long repositoryId, string path, CancellationToken cancellationToken);
     Task TraceAsync(QueryTraceRecord trace, CancellationToken cancellationToken);
     Task<DashboardSummary> GetSummaryAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<FileStructureMetric>> GetFileStructureMetricsAsync(long repositoryId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<(string SourcePath, string TargetPath, string Kind, int RelationshipCount)>> GetResolvedFileDependenciesAsync(long repositoryId, CancellationToken cancellationToken);
     Task<IReadOnlyList<IndexJobRecord>> GetJobsAsync(long? repositoryId, CancellationToken cancellationToken);
     Task<IReadOnlyList<QueryTraceRecord>> GetTracesAsync(int limit, CancellationToken cancellationToken);
     Task<IReadOnlyList<SessionRecord>> GetSessionsAsync(CancellationToken cancellationToken);
@@ -79,6 +84,7 @@ public interface ICodeContextEngine
     Task<IReadOnlyList<string>> GetChangeImpactAsync(string? repositoryRoot, IReadOnlyList<string> paths, CancellationToken cancellationToken = default);
     Task<ContextResult> BuildContextAsync(string? repositoryRoot, string task, int tokenBudget = 6000, string? sessionId = null, CancellationToken cancellationToken = default);
     Task<DashboardSummary> GetSummaryAsync(CancellationToken cancellationToken = default);
+    Task<VisualizationData> GetVisualizationDataAsync(string repositoryRoot, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<IndexJobRecord>> GetJobsAsync(long? repositoryId = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<QueryTraceRecord>> GetQueryTracesAsync(int limit = 50, CancellationToken cancellationToken = default);
     Task<GraphResult> GetGraphAsync(string repositoryRoot, string symbol, int depth = 2, CancellationToken cancellationToken = default);

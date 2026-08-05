@@ -229,6 +229,20 @@ public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotP
     }
 
     public Task<DashboardSummary> GetSummaryAsync(CancellationToken cancellationToken = default) => store.GetSummaryAsync(cancellationToken);
+    public async Task<VisualizationData> GetVisualizationDataAsync(string repositoryRoot, CancellationToken cancellationToken = default)
+    {
+        var repository = await RequireRepositoryAsync(repositoryRoot, "dashboard visualization", cancellationToken);
+        var files = await store.GetFileStructureMetricsAsync(repository.Id, cancellationToken);
+        var resolved = await store.GetResolvedFileDependenciesAsync(repository.Id, cancellationToken);
+        var modules = resolved
+            .Select(edge => new { Source = ModuleForPath(edge.SourcePath), Target = ModuleForPath(edge.TargetPath), edge.Kind, edge.RelationshipCount })
+            .GroupBy(edge => (edge.Source, edge.Target, edge.Kind), ModulePairComparer.OrdinalIgnoreCase)
+            .Select(group => new ModuleDependencyMetric(group.Key.Source, group.Key.Target, group.Key.Kind, group.Sum(item => item.RelationshipCount)))
+            .OrderByDescending(item => item.RelationshipCount)
+            .Take(500)
+            .ToArray();
+        return new VisualizationData(files, modules);
+    }
     public Task<IReadOnlyList<IndexJobRecord>> GetJobsAsync(long? repositoryId = null, CancellationToken cancellationToken = default) => store.GetJobsAsync(repositoryId, cancellationToken);
     public Task<IReadOnlyList<QueryTraceRecord>> GetQueryTracesAsync(int limit = 50, CancellationToken cancellationToken = default) => store.GetTracesAsync(limit, cancellationToken);
     public Task<IReadOnlyList<SessionRecord>> GetSessionsAsync(CancellationToken cancellationToken = default) => store.GetSessionsAsync(cancellationToken);
@@ -751,6 +765,19 @@ public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotP
             || name.StartsWith("Directory.Packages.", StringComparison.OrdinalIgnoreCase);
     }
     private static bool IsXamlRelationship(string kind) => kind is "code-behind" or "code-behind-for" or "event-handler" or "part-of-view";
+    private static string ModuleForPath(string path)
+    {
+        var segments = path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0) return "(root)";
+        if (segments.Length == 1 || Path.HasExtension(segments[1])) return segments[0];
+        return $"{segments[0]}/{segments[1]}";
+    }
+    private sealed class ModulePairComparer : IEqualityComparer<(string Source, string Target, string Kind)>
+    {
+        public static readonly ModulePairComparer OrdinalIgnoreCase = new();
+        public bool Equals((string Source, string Target, string Kind) x, (string Source, string Target, string Kind) y) => string.Equals(x.Source, y.Source, StringComparison.OrdinalIgnoreCase) && string.Equals(x.Target, y.Target, StringComparison.OrdinalIgnoreCase) && string.Equals(x.Kind, y.Kind, StringComparison.OrdinalIgnoreCase);
+        public int GetHashCode((string Source, string Target, string Kind) value) => HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(value.Source), StringComparer.OrdinalIgnoreCase.GetHashCode(value.Target), StringComparer.OrdinalIgnoreCase.GetHashCode(value.Kind));
+    }
     private static string? GetXamlName(XElement element) => element.Attribute(XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml"))?.Value
         ?? element.Attribute("Name")?.Value;
     private static bool IsEventAttribute(string name) => name is "Click" or "Loaded" or "Unloaded" or "Initialized" or "Closing" or "Closed" or "Activated" or "Deactivated"

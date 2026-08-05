@@ -331,6 +331,51 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options) : IIndexSt
         await using var connection = Open(); await connection.OpenAsync(cancellationToken); var command = connection.CreateCommand(); command.CommandText = "SELECT (SELECT count(*) FROM Repositories),(SELECT count(*) FROM Files),(SELECT count(*) FROM Symbols),(SELECT count(*) FROM Relationships),(SELECT count(*) FROM IndexJobs WHERE Status='failed'),(SELECT count(*) FROM Sessions WHERE ExpiresUtc>$now),(SELECT max(LastIndexedUtc) FROM Repositories)"; command.Parameters.AddWithValue("$now", Iso(DateTimeOffset.UtcNow)); await using var reader = await command.ExecuteReaderAsync(cancellationToken); await reader.ReadAsync(cancellationToken); return new DashboardSummary(reader.GetInt32(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt32(5), reader.IsDBNull(6) ? null : ParseDate(reader.GetString(6)));
     }
 
+    public async Task<IReadOnlyList<FileStructureMetric>> GetFileStructureMetricsAsync(long repositoryId, CancellationToken cancellationToken)
+    {
+        await InitializeAsync(cancellationToken);
+        await using var connection = Open(); await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT f.Path,
+              (SELECT count(*) FROM Symbols s WHERE s.FileId=f.Id),
+              (SELECT count(*) FROM Relationships r JOIN Symbols s ON s.Id=r.SourceSymbolId WHERE s.FileId=f.Id),
+              (SELECT count(*) FROM Relationships r JOIN Symbols target ON target.RepositoryId=r.RepositoryId AND target.QualifiedName=r.TargetName WHERE target.FileId=f.Id),
+              (SELECT group_concat(Name, char(31)) FROM (SELECT Name FROM Symbols s WHERE s.FileId=f.Id ORDER BY Name LIMIT 80))
+            FROM Files f
+            WHERE f.RepositoryId=$repo
+            ORDER BY 2 DESC, f.Path
+            LIMIT 1500;
+            """;
+        command.Parameters.AddWithValue("$repo", repositoryId);
+        var result = new List<FileStructureMetric>(); await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken)) result.Add(new(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3), reader.IsDBNull(4) ? [] : reader.GetString(4).Split('\u001f', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)));
+        return result;
+    }
+
+    public async Task<IReadOnlyList<(string SourcePath, string TargetPath, string Kind, int RelationshipCount)>> GetResolvedFileDependenciesAsync(long repositoryId, CancellationToken cancellationToken)
+    {
+        await InitializeAsync(cancellationToken);
+        await using var connection = Open(); await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT sourceFile.Path, targetFile.Path, r.Kind, count(*)
+            FROM Relationships r
+            JOIN Symbols source ON source.Id=r.SourceSymbolId
+            JOIN Files sourceFile ON sourceFile.Id=source.FileId
+            JOIN Symbols target ON target.RepositoryId=r.RepositoryId AND target.QualifiedName=r.TargetName
+            JOIN Files targetFile ON targetFile.Id=target.FileId
+            WHERE r.RepositoryId=$repo
+            GROUP BY sourceFile.Path, targetFile.Path, r.Kind
+            ORDER BY 4 DESC
+            LIMIT 2000;
+            """;
+        command.Parameters.AddWithValue("$repo", repositoryId);
+        var result = new List<(string SourcePath, string TargetPath, string Kind, int RelationshipCount)>(); await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken)) result.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3)));
+        return result;
+    }
+
     public async Task<IReadOnlyList<IndexJobRecord>> GetJobsAsync(long? repositoryId, CancellationToken cancellationToken)
     {
         await using var connection = Open(); await connection.OpenAsync(cancellationToken); var command = connection.CreateCommand(); command.CommandText = "SELECT Id,RepositoryId,Kind,Status,StartedUtc,CompletedUtc,FilesScanned,FilesChanged,FilesDeleted,Error,SourceRevision FROM IndexJobs WHERE ($repo IS NULL OR RepositoryId=$repo) ORDER BY Id DESC LIMIT 100"; command.Parameters.AddWithValue("$repo", (object?)repositoryId ?? DBNull.Value); return await ReadJobsAsync(command, cancellationToken);

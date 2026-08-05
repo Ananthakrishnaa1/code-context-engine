@@ -64,6 +64,15 @@ public sealed class CodeContextEngineServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Returns_file_and_resolved_module_metrics_for_dashboard_visualizations()
+    {
+        var visualizations = await _engine.GetVisualizationDataAsync(_workspace);
+
+        Assert.Contains(visualizations.Files, file => file.Path == "Services.cs" && file.SymbolCount > 0 && file.OutgoingRelationships > 0);
+        Assert.NotEmpty(visualizations.ModuleDependencies);
+    }
+
+    [Fact]
     public async Task Indexes_xaml_views_and_links_them_to_code_behind_and_event_handlers()
     {
         var views = await _engine.FindSymbolsAsync(_workspace, "MainWindow");
