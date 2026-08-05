@@ -238,9 +238,18 @@ public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotP
     {
         var repository = await RequireRepositoryAsync(repositoryRoot, symbol, cancellationToken);
         var edges = (await ExpandRelationsAsync(repository.Id, symbol, depth, cancellationToken)).Select(item => WithRepository(item, repository)).ToArray();
-        var names = edges.SelectMany(edge => new[] { edge.SourceQualifiedName, edge.TargetName }).Distinct(StringComparer.OrdinalIgnoreCase).Take(100).ToArray();
+        // Keep the requested symbol visible even when it has no indexed relationships yet.
+        var names = edges.SelectMany(edge => new[] { edge.SourceQualifiedName, edge.TargetName })
+            .Append(symbol)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(100)
+            .ToArray();
         var nodes = new List<SymbolRecord>();
-        foreach (var name in names) nodes.AddRange((await store.FindSymbolsAsync(repository.Id, name, 5, cancellationToken)).Select(item => WithRepository(item, repository)));
+        foreach (var name in names)
+            nodes.AddRange((await store.FindSymbolsAsync(repository.Id, name, 5, cancellationToken))
+                .Where(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(item.QualifiedName, name, StringComparison.OrdinalIgnoreCase))
+                .Select(item => WithRepository(item, repository)));
         return new GraphResult(nodes.DistinctBy(node => node.Id).ToArray(), edges);
     }
 

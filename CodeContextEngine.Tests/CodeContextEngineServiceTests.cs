@@ -55,6 +55,15 @@ public sealed class CodeContextEngineServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Returns_the_requested_symbol_as_a_graph_node()
+    {
+        var graph = await _engine.GetGraphAsync(_workspace, "Demo.OrderService");
+
+        Assert.Contains(graph.Nodes, node => node.QualifiedName == "Demo.OrderService");
+        Assert.Contains(graph.Edges, edge => edge.SourceQualifiedName.Contains("OrderService.Place", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Indexes_xaml_views_and_links_them_to_code_behind_and_event_handlers()
     {
         var views = await _engine.FindSymbolsAsync(_workspace, "MainWindow");
