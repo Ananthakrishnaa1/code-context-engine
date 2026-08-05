@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Code Context Engine · Control Center</title>
+  <title>Lineage · Codebase intelligence</title>
   <style>
     :root { color:#172033; background:#f4f6f9; font-family:Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-synthesis:none; }
     * { box-sizing:border-box; }
@@ -14,6 +14,7 @@
     .sidebar { display:flex; flex-direction:column; padding:20px 12px 16px; color:#aeb9cb; background:#111a2b; border-right:1px solid #202b3f; }
     .brand { display:flex; align-items:center; gap:10px; padding:0 8px 24px; color:#fff; }
     .mark { display:grid; place-items:center; width:30px; height:30px; border-radius:7px; color:#dce8ff; background:#2868d7; font-size:12px; font-weight:850; letter-spacing:-.08em; box-shadow:0 5px 13px #0004; }
+    .mark img { display:block; width:30px; height:30px; }
     .brand-name { font-size:13px; font-weight:750; letter-spacing:-.01em; }
     .brand-meta { margin-top:2px; color:#71809a; font-size:10px; }
     .nav-label { margin:0 10px 7px; color:#65748c; font-size:10px; font-weight:750; letter-spacing:.1em; text-transform:uppercase; }
@@ -112,12 +113,84 @@
     @media (max-width:1080px) { .metrics { grid-template-columns:repeat(3,1fr); } .metric:nth-child(3) { border-right:0; } .metric:nth-child(-n+3) { border-bottom:1px solid #e7ebf1; } .overview-grid { grid-template-columns:1fr; } }
     @media (max-width:820px) { .app-shell { grid-template-columns:1fr; } .sidebar { display:none; } .content { width:calc(100% - 36px); padding:18px 0 30px; } .utility-bar { padding:0 18px; } .register { grid-template-columns:1fr 1fr; } .register input:first-child { grid-column:1/-1; } }
     @media (max-width:520px) { .content { width:calc(100% - 30px); padding:15px 0 24px; } .utility-bar { min-height:52px; padding:0 15px; } .refresh-note,.avatar { display:none; } .page-heading { align-items:flex-start; } .title-group p { display:none; } .metrics { grid-template-columns:repeat(2,1fr); } .metric:nth-child(3) { border-right:1px solid #e7ebf1; } .metric:nth-child(2n) { border-right:0; } .metric:nth-child(-n+4) { border-bottom:1px solid #e7ebf1; } .tab { padding:0 8px; font-size:11px; } .register { grid-template-columns:1fr; } .register input:first-child { grid-column:auto; } .primary-action { padding:0 9px; } }
+
+    /* Monochrome, product-first surface */
+    :root { color:#171717; background:#fff; }
+    body { background:#fff; }
+    .app-shell { grid-template-columns:220px minmax(0,1fr); }
+    .sidebar { color:#5f5f66; background:#f7f7f8; border-right:1px solid #ececf1; }
+    .brand { color:#171717; }
+    .mark { background:transparent; box-shadow:none; }
+    .brand-meta,.nav-label { color:#8a8a93; }
+    .nav-item { color:#5f5f66; }
+    .nav-item svg { color:#66666d; opacity:1; }
+    .nav-item:hover { color:#171717; background:#ededf0; }
+    .nav-item.active { color:#171717; background:#e9e9ed; box-shadow:none; }
+    .nav-item.active svg { color:#171717; }
+    .nav-count,.nav-item.active .nav-count { color:#5f5f66; background:#dedee3; }
+    .sidebar-bottom { border-top-color:#e4e4e8; }
+    .endpoint-label { color:#8a8a93; }
+    .endpoint-value { color:#48484f; }
+    .service-status { color:#3d3d43; }
+    .service-status::before { background:#171717; box-shadow:none; }
+    .utility-bar { border-bottom-color:#ececf1; background:#fff; }
+    .breadcrumb { color:#8a8a93; }
+    .breadcrumb strong { color:#27272a; }
+    .breadcrumb-separator { color:#c7c7cc; }
+    .refresh-note { color:#8a8a93; }
+    .avatar { color:#fff; background:#171717; }
+    .content { width:min(calc(100% - 52px),1180px); }
+    .title-group p { color:#73737b; }
+    h1 { color:#171717; font-weight:700; }
+    .primary-action { border-color:#171717; border-radius:7px; background:#171717; box-shadow:none; }
+    .primary-action:hover { background:#38383d; }
+    .tab-strip { border-bottom-color:#e9e9ed; }
+    .tab { color:#73737b; }
+    .tab:hover { color:#171717; background:#f4f4f5; }
+    .tab.active { color:#171717; }
+    .tab.active::after { background:#171717; }
+    .metrics,.panel { border-color:#e5e5e9; border-radius:11px; box-shadow:none; }
+    .metric { border-right-color:#e9e9ed; }
+    .metric-label { color:#73737b; }
+    .metric-label::before,.metric:nth-child(3) .metric-label::before,.metric:nth-child(4) .metric-label::before,.metric:nth-child(5) .metric-label::before,.metric:nth-child(6) .metric-label::before { background:#73737b; }
+    .number { color:#171717; }
+    .panel-header { border-bottom-color:#ececf1; }
+    .panel-title { color:#27272a; }
+    .panel-title svg { color:#73737b; }
+    .panel-subtitle { color:#73737b; }
+    .panel-link { color:#3f3f46; }
+    th { color:#73737b; background:#fafafa; }
+    th,td { border-bottom-color:#eeeeef; }
+    td { color:#5f5f66; }
+    td strong { color:#27272a; }
+    tbody tr:hover { background:#fafafa; }
+    td code,.trace-tool { color:#3f3f46; }
+    .badge { border-color:#dedee3; color:#4d4d54; background:#f4f4f5; }
+    .badge.running,.badge.failed { border-color:#dedee3; color:#4d4d54; background:#f4f4f5; }
+    input,select { border-color:#d9d9df; border-radius:7px; color:#27272a; }
+    input:focus,select:focus { border-color:#71717a; box-shadow:0 0 0 3px #18181b12; }
+    .button-secondary,.table-action { border-color:#d9d9df; border-radius:7px; color:#3f3f46; background:#fff; }
+    .button-secondary:hover,.table-action:hover { border-color:#bdbdc5; background:#f6f6f7; }
+    .table-action { color:#27272a; background:#fff; }
+    #message { color:#5f5f66; }
+    #message.error { color:#3f3f46; }
+    .indexing { color:#3f3f46; }
+    .spinner { border-color:#17171724; border-top-color:#171717; }
+    .indexing-banner { border-color:#dedee3; border-radius:8px; color:#3f3f46; background:#f7f7f8; }
+    .status-item { border-bottom-color:#eeeeef; }
+    .status-name { color:#3f3f46; }
+    .status-detail { color:#8a8a93; }
+    .status-value { color:#27272a; }
+    .info-note { color:#5f5f66; background:#f7f7f8; }
+    .info-note svg { color:#73737b; }
+    @media (max-width:820px) { .content { width:calc(100% - 36px); } }
+    @media (max-width:520px) { .content { width:calc(100% - 30px); } }
   </style>
 </head>
 <body>
   <div class="app-shell">
     <aside class="sidebar" aria-label="Main navigation">
-      <div class="brand"><div class="mark">CC</div><div><div class="brand-name">Code Context</div><div class="brand-meta">CONTROL CENTER</div></div></div>
+      <div class="brand"><div class="mark"><img src="/lineage-mark.svg" alt="Lineage"></div><div><div class="brand-name">Lineage</div><div class="brand-meta">CODEBASE INTELLIGENCE</div></div></div>
       <div class="nav-label">Workspace</div>
       <nav class="nav">
         <button class="nav-item active" data-tab="overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Overview</button>
@@ -129,9 +202,9 @@
     </aside>
 
     <div class="workspace">
-      <header class="utility-bar"><div class="breadcrumb"><strong>Code Context Engine</strong><span class="breadcrumb-separator">/</span><span id="breadcrumb-page">Overview</span></div><div class="utility-actions"><span class="refresh-note">Live refresh · 15s</span><div class="avatar" aria-label="Local administrator">AD</div></div></header>
+      <header class="utility-bar"><div class="breadcrumb"><strong>Lineage</strong><span class="breadcrumb-separator">/</span><span id="breadcrumb-page">Overview</span></div><div class="utility-actions"><span class="refresh-note">Live refresh · 15s</span><div class="avatar" aria-label="Local administrator">AD</div></div></header>
       <main class="content">
-        <div class="page-heading"><div class="title-group"><p>Repository intelligence workspace</p><h1 id="page-title">Operations overview</h1></div><button class="primary-action" id="add-repository"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 5v14M5 12h14"/></svg>Register repository</button></div>
+        <div class="page-heading"><div class="title-group"><p>Codebase intelligence</p><h1 id="page-title">Operations overview</h1></div><button class="primary-action" id="add-repository"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 5v14M5 12h14"/></svg>Register repository</button></div>
         <div class="tab-strip" role="tablist" aria-label="Dashboard sections">
           <button class="tab active" role="tab" aria-selected="true" data-tab="overview">Overview</button><button class="tab" role="tab" aria-selected="false" data-tab="repositories">Repositories</button><button class="tab" role="tab" aria-selected="false" data-tab="operations">Index operations</button><button class="tab" role="tab" aria-selected="false" data-tab="queries">Query activity</button>
         </div>
