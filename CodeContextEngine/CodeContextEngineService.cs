@@ -2,21 +2,27 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.MSBuild;
+using Microsoft.Build.Locator;
 using Microsoft.Extensions.Options;
 
 namespace CodeContextEngine;
 
-/// <summary>Indexes C# into a persistent symbol graph and assembles bounded, task-focused context.</summary>
-public sealed class CodeContextEngineService(SqliteIndexStore store, IOptions<EngineOptions> options, ILogger<CodeContextEngineService> logger) : ICodeContextEngine
+/// <summary>Indexes C# and XAML into a persistent symbol graph and assembles bounded, task-focused context.</summary>
+public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotProvider sourceSnapshots, IOptions<EngineOptions> options, ILogger<CodeContextEngineService> logger) : ICodeContextEngine
 {
     private readonly EngineOptions _options = options.Value;
     private readonly SemaphoreSlim _indexLock = new(1, 1);
+    private static readonly object MsBuildRegistrationLock = new();
 
     public async Task<RepositoryRecord> RegisterRepositoryAsync(RepositoryRegistration registration, CancellationToken cancellationToken = default) =>
-        await store.GetOrAddRepositoryAsync(registration.RootPath, registration.Name, cancellationToken);
+        await store.GetOrAddRepositoryAsync(registration, cancellationToken);
 
     public Task<IReadOnlyList<RepositoryRecord>> GetRepositoriesAsync(CancellationToken cancellationToken = default) => store.GetRepositoriesAsync(cancellationToken);
 
@@ -38,6 +44,7 @@ public sealed class CodeContextEngineService(SqliteIndexStore store, IOptions<En
     {
         await _indexLock.WaitAsync(cancellationToken);
         IndexJobRecord? job = null;
+        SourceSnapshot? snapshot = null;
         var scanned = 0;
         var changed = 0;
         var deleted = 0;
@@ -47,17 +54,30 @@ public sealed class CodeContextEngineService(SqliteIndexStore store, IOptions<En
                 ?? throw new KeyNotFoundException($"Repository {repositoryId} is not registered.");
             job = await store.CreateJobAsync(repositoryId, cancellationToken);
 
-            var sources = await ReadSourceFilesAsync(repository.RootPath, cancellationToken);
+            snapshot = await sourceSnapshots.GetSnapshotAsync(repository, cancellationToken);
+            var sources = await ReadSourceFilesAsync(snapshot.RootPath, cancellationToken);
             scanned = sources.Count;
-            var compilation = CreateCompilation(sources);
+            var projectMetadata = await ReadProjectMetadataAsync(snapshot.RootPath, cancellationToken);
+            var previousProjectConfigurationHash = await store.GetProjectConfigurationHashAsync(repositoryId, cancellationToken);
+            var refreshCSharpForProjectChange = !string.Equals(previousProjectConfigurationHash, projectMetadata.Hash, StringComparison.Ordinal);
+            var semanticModels = await CreateSemanticModelsAsync(snapshot.RootPath, sources, projectMetadata, cancellationToken);
+            var xamlDocuments = sources.Where(IsXamlSource).ToDictionary(source => source.RelativePath, ParseXamlDocument, StringComparer.OrdinalIgnoreCase);
+            var codeBehindXaml = xamlDocuments.Values
+                .Where(document => document.ClassName is not null)
+                .ToDictionary(document => document.CodeBehindPath, StringComparer.OrdinalIgnoreCase);
             foreach (var source in sources)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var existing = await store.GetFileAsync(repositoryId, source.RelativePath, cancellationToken);
-                if (existing?.Hash == source.Hash) continue;
+                // Code-behind symbols carry a relationship to their paired XAML file. Rebuild every conventional
+                // code-behind file even when its hash is unchanged so adding, removing, or editing markup cannot
+                // leave a stale link behind.
+                if (existing?.Hash == source.Hash && !IsXamlCodeBehind(source) && !codeBehindXaml.ContainsKey(source.RelativePath)
+                    && (!IsCSharpSource(source) || !refreshCSharpForProjectChange)) continue;
 
-                var treeForModel = compilation.SyntaxTrees.First(candidate => string.Equals(candidate.FilePath, source.RelativePath, StringComparison.Ordinal));
-                var symbols = ExtractSymbols(treeForModel, compilation.GetSemanticModel(treeForModel));
+                var symbols = IsCSharpSource(source)
+                    ? ExtractSymbols(semanticModels[source.RelativePath], codeBehindXaml.GetValueOrDefault(source.RelativePath))
+                    : ExtractXamlSymbols(xamlDocuments[source.RelativePath]);
                 await store.UpsertFileAsync(repositoryId, new IndexedFile(source.RelativePath, source.Hash, source.LastWriteUtc, source.Content, symbols), cancellationToken);
                 changed++;
             }
@@ -65,19 +85,26 @@ public sealed class CodeContextEngineService(SqliteIndexStore store, IOptions<En
             // Only successfully readable, eligible sources are kept. This removes stale entries when a file is deleted,
             // ignored, unreadable, or grows beyond the configured safety limit.
             deleted = await store.DeleteMissingFilesAsync(repositoryId, sources.Select(source => source.RelativePath).ToHashSet(StringComparer.Ordinal), cancellationToken);
-            var completed = await store.CompleteJobAsync(job, scanned, changed, deleted, null, cancellationToken);
+            await store.SetProjectConfigurationHashAsync(repositoryId, projectMetadata.Hash, cancellationToken);
+            var completed = await store.CompleteJobAsync(job, scanned, changed, deleted, null, snapshot.Revision, cancellationToken);
             var refreshed = await store.GetRepositoryAsync(repositoryId, cancellationToken) ?? throw new InvalidOperationException("Repository disappeared after indexing.");
             logger.LogInformation("Indexed {Repository}: {Scanned} scanned, {Changed} changed, {Deleted} removed.", repository.Name, scanned, changed, deleted);
             return new IndexResult(completed, refreshed);
         }
         catch (Exception exception) when (job is not null)
         {
-            var completed = await store.CompleteJobAsync(job, scanned, changed, deleted, exception, CancellationToken.None);
+            var completed = await store.CompleteJobAsync(job, scanned, changed, deleted, exception, snapshot?.Revision, CancellationToken.None);
             var repository = await store.GetRepositoryAsync(job.RepositoryId, CancellationToken.None)
                 ?? throw new InvalidOperationException("Repository disappeared while its failed job was recorded.", exception);
             throw new IndexingFailedException(completed, repository, exception);
         }
-        finally { _indexLock.Release(); }
+        finally
+        {
+            if (snapshot is not null)
+                try { await sourceSnapshots.ReleaseSnapshotAsync(snapshot, CancellationToken.None); }
+                catch (Exception exception) { logger.LogWarning(exception, "Unable to release source snapshot {Snapshot}.", snapshot.RootPath); }
+            _indexLock.Release();
+        }
     }
 
     public async Task<IReadOnlyList<CodeSearchResult>> SearchCodeAsync(string? repositoryRoot, string query, int limit = 12, CancellationToken cancellationToken = default)
@@ -138,7 +165,11 @@ public sealed class CodeContextEngineService(SqliteIndexStore store, IOptions<En
         var impacted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var symbol in changedSymbols)
             foreach (var relation in await store.GetRelationsAsync(repository.Id, symbol.QualifiedName, 200, cancellationToken))
+            {
                 impacted.Add(relation.SourcePath);
+                if (IsXamlRelationship(relation.Kind))
+                    foreach (var target in await store.FindSymbolsAsync(repository.Id, relation.TargetName, 20, cancellationToken)) impacted.Add(target.Path);
+            }
         foreach (var path in normalizedPaths) impacted.Remove(path);
         var result = impacted.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
         await TraceAsync(repository.Id, "get_change_impact", string.Join(',', normalizedPaths), changedSymbols.Count, result.Length, 0, clock.ElapsedMilliseconds, new { paths = normalizedPaths }, cancellationToken);
@@ -303,23 +334,154 @@ public sealed class CodeContextEngineService(SqliteIndexStore store, IOptions<En
                 {
                     if (!rules.IsIgnored(child, isDirectory: true)) pending.Push(child);
                 }
-                else if (Path.GetExtension(child).Equals(".cs", StringComparison.OrdinalIgnoreCase)
+                else if ((child.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(child).Equals(".cs", StringComparison.OrdinalIgnoreCase))
                     && !child.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)
                     && !rules.IsIgnored(child, isDirectory: false)) yield return child;
             }
         }
     }
 
-    private static CSharpCompilation CreateCompilation(IReadOnlyList<SourceDocument> sources)
+    private async Task<Dictionary<string, List<SemanticModel>>> CreateSemanticModelsAsync(string root, IReadOnlyList<SourceDocument> sources, ProjectMetadata projectMetadata, CancellationToken cancellationToken)
     {
-        var trees = sources.Select(source => CSharpSyntaxTree.ParseText(source.Content, path: source.RelativePath)).ToArray();
-        var trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))?.Split(Path.PathSeparator) ?? [];
-        var references = trustedAssemblies.Select(path => MetadataReference.CreateFromFile(path));
-        return CSharpCompilation.Create("CodeContextIndex", trees, references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var fallback = CreateFallbackSemanticModels(sources);
+        var workspaceModels = await TryCreateWorkspaceSemanticModelsAsync(root, sources, projectMetadata, cancellationToken);
+        if (workspaceModels.Count == 0) return fallback;
+
+        foreach (var (path, models) in workspaceModels) fallback[path] = models;
+        logger.LogInformation("Using MSBuildWorkspace semantic analysis for {Count} C# files in {Repository}.", workspaceModels.Count, root);
+        return fallback;
     }
 
-    private static IReadOnlyList<IndexedSymbol> ExtractSymbols(SyntaxTree tree, SemanticModel model)
+    private static Dictionary<string, List<SemanticModel>> CreateFallbackSemanticModels(IReadOnlyList<SourceDocument> sources)
     {
+        var trees = sources.Where(IsCSharpSource).Select(source => CSharpSyntaxTree.ParseText(source.Content, path: source.RelativePath)).ToArray();
+        var trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))?.Split(Path.PathSeparator) ?? [];
+        var references = trustedAssemblies.Select(path => MetadataReference.CreateFromFile(path));
+        var compilation = CSharpCompilation.Create("CodeContextIndex", trees, references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        return compilation.SyntaxTrees.ToDictionary(tree => tree.FilePath, tree => new List<SemanticModel> { compilation.GetSemanticModel(tree) }, StringComparer.Ordinal);
+    }
+
+    private async Task<Dictionary<string, List<SemanticModel>>> TryCreateWorkspaceSemanticModelsAsync(string root, IReadOnlyList<SourceDocument> sources, ProjectMetadata projectMetadata, CancellationToken cancellationToken)
+    {
+        if (projectMetadata.ProjectFiles.Count == 0) return new Dictionary<string, List<SemanticModel>>(StringComparer.Ordinal);
+
+        try
+        {
+            EnsureMsBuildRegistered();
+            using var workspace = MSBuildWorkspace.Create();
+            var workspaceFailures = new List<string>();
+            workspace.RegisterWorkspaceFailedHandler(eventArgs =>
+            {
+                logger.LogWarning("MSBuildWorkspace: {Diagnostic}", eventArgs.Diagnostic.Message);
+                if (eventArgs.Diagnostic.Kind == WorkspaceDiagnosticKind.Failure) workspaceFailures.Add(eventArgs.Diagnostic.Message);
+            });
+
+            var solution = projectMetadata.ProjectFiles.Where(path => path.EndsWith(".sln", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(path => string.Equals(Path.GetDirectoryName(path), root, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(path => path, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
+            if (solution is not null)
+                await workspace.OpenSolutionAsync(solution, cancellationToken: cancellationToken);
+            foreach (var project in projectMetadata.ProjectFiles.Where(path => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)))
+                if (!workspace.CurrentSolution.Projects.Any(loaded => string.Equals(loaded.FilePath, project, StringComparison.OrdinalIgnoreCase)))
+                    await workspace.OpenProjectAsync(project, cancellationToken: cancellationToken);
+            if (workspaceFailures.Count > 0)
+            {
+                logger.LogWarning("MSBuildWorkspace reported {Count} failures for {Repository}; using source-only semantic analysis.", workspaceFailures.Count, root);
+                return new Dictionary<string, List<SemanticModel>>(StringComparer.Ordinal);
+            }
+
+            var sourcePaths = sources.Where(IsCSharpSource)
+                .ToDictionary(source => Path.GetFullPath(Path.Combine(root, source.RelativePath)), source => source.RelativePath, StringComparer.OrdinalIgnoreCase);
+            var models = new Dictionary<string, List<SemanticModel>>(StringComparer.Ordinal);
+            foreach (var document in workspace.CurrentSolution.Projects.SelectMany(project => project.Documents).Where(document => document.FilePath is not null))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!sourcePaths.TryGetValue(Path.GetFullPath(document.FilePath!), out var relativePath)) continue;
+                var model = await document.GetSemanticModelAsync(cancellationToken);
+                if (model is null) continue;
+                if (!models.TryGetValue(relativePath, out var existing))
+                {
+                    existing = [];
+                    models.Add(relativePath, existing);
+                }
+                existing.Add(model);
+            }
+            return models;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(exception, "MSBuildWorkspace could not load {Repository}; using source-only semantic analysis.", root);
+            return new Dictionary<string, List<SemanticModel>>(StringComparer.Ordinal);
+        }
+    }
+
+    private async Task<ProjectMetadata> ReadProjectMetadataAsync(string root, CancellationToken cancellationToken)
+    {
+        var files = EnumerateProjectFiles(root).OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (files.Length == 0) return new ProjectMetadata([], null);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var file in files)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var relativePath = Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/');
+                hash.AppendData(Encoding.UTF8.GetBytes(relativePath));
+                hash.AppendData([0]);
+                hash.AppendData(await File.ReadAllBytesAsync(file, cancellationToken));
+                hash.AppendData([0]);
+            }
+            catch (IOException exception) { logger.LogWarning(exception, "Unable to fingerprint project metadata {Path}; semantic analysis will refresh.", file); return new ProjectMetadata(files.Where(IsWorkspaceProjectFile).ToArray(), Guid.NewGuid().ToString("N")); }
+            catch (UnauthorizedAccessException exception) { logger.LogWarning(exception, "Unable to fingerprint project metadata {Path}; semantic analysis will refresh.", file); return new ProjectMetadata(files.Where(IsWorkspaceProjectFile).ToArray(), Guid.NewGuid().ToString("N")); }
+        }
+        return new ProjectMetadata(files.Where(IsWorkspaceProjectFile).ToArray(), Convert.ToHexString(hash.GetHashAndReset()));
+    }
+
+    private IEnumerable<string> EnumerateProjectFiles(string root)
+    {
+        var rules = new RepositoryIgnoreRules(root, _options.ExcludedDirectories);
+        var pending = new Stack<string>(); pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var directory = pending.Pop();
+            IEnumerable<string> children;
+            try { children = Directory.EnumerateFileSystemEntries(directory); }
+            catch (IOException exception) { logger.LogWarning(exception, "Skipping unreadable directory {Directory}.", directory); continue; }
+            catch (UnauthorizedAccessException exception) { logger.LogWarning(exception, "Skipping inaccessible directory {Directory}.", directory); continue; }
+            foreach (var child in children)
+            {
+                if (IsReparsePoint(child)) continue;
+                if (Directory.Exists(child))
+                {
+                    if (!rules.IsIgnored(child, isDirectory: true)) pending.Push(child);
+                }
+                else if (IsProjectMetadataFile(child)
+                    && !rules.IsIgnored(child, isDirectory: false)) yield return child;
+            }
+        }
+    }
+
+    private static void EnsureMsBuildRegistered()
+    {
+        lock (MsBuildRegistrationLock)
+            if (!MSBuildLocator.IsRegistered) MSBuildLocator.RegisterDefaults();
+    }
+
+    private static IReadOnlyList<IndexedSymbol> ExtractSymbols(IReadOnlyList<SemanticModel> models, XamlDocument? pairedXaml) => models.SelectMany(model => ExtractSymbolsForModel(model, pairedXaml))
+        .GroupBy(symbol => $"{symbol.Kind}\u001F{symbol.QualifiedName}", StringComparer.Ordinal)
+        .Select(group =>
+        {
+            var first = group.First();
+            var relationships = group.SelectMany(symbol => symbol.Relationships)
+                .GroupBy(relation => $"{relation.Kind}\u001F{relation.TargetName}", StringComparer.OrdinalIgnoreCase)
+                .Select(relation => relation.First()).ToArray();
+            return first with { Relationships = relationships };
+        }).ToArray();
+
+    private static IReadOnlyList<IndexedSymbol> ExtractSymbolsForModel(SemanticModel model, XamlDocument? pairedXaml)
+    {
+        var tree = model.SyntaxTree;
         var root = tree.GetRoot(); var symbols = new List<IndexedSymbol>();
         foreach (var declaration in root.DescendantNodes().OfType<BaseTypeDeclarationSyntax>())
         {
@@ -328,6 +490,8 @@ public sealed class CodeContextEngineService(SqliteIndexStore store, IOptions<En
             var relations = new List<IndexedRelation>();
             if (typeSymbol.BaseType is { SpecialType: not SpecialType.System_Object } baseType) relations.Add(new IndexedRelation(Display(baseType), "inherits"));
             foreach (var implemented in typeSymbol.Interfaces) relations.Add(new IndexedRelation(Display(implemented), typeSymbol.TypeKind == TypeKind.Interface ? "inherits" : "implements"));
+            if (pairedXaml?.ClassName is not null && string.Equals(Display(typeSymbol), pairedXaml.ClassName, StringComparison.Ordinal))
+                relations.Add(new IndexedRelation(pairedXaml.ViewQualifiedName, "code-behind-for"));
             symbols.Add(new IndexedSymbol(typeSymbol.Name, qualified, typeSymbol.TypeKind.ToString(), GetLine(tree, declaration), typeSymbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat), relations));
         }
         foreach (var method in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
@@ -348,12 +512,110 @@ public sealed class CodeContextEngineService(SqliteIndexStore store, IOptions<En
         return symbols;
     }
 
+    private XamlDocument ParseXamlDocument(SourceDocument source)
+    {
+        var codeBehindPath = Path.ChangeExtension(source.RelativePath, ".xaml.cs").Replace(Path.DirectorySeparatorChar, '/');
+        var fallbackName = Path.GetFileNameWithoutExtension(source.RelativePath);
+        try
+        {
+            using var text = new StringReader(source.Content);
+            using var reader = XmlReader.Create(text, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+            var document = XDocument.Load(reader, LoadOptions.SetLineInfo);
+            var root = document.Root;
+            var className = root?.Attribute(XName.Get("Class", "http://schemas.microsoft.com/winfx/2006/xaml"))?.Value.Trim();
+            className = string.IsNullOrWhiteSpace(className) ? null : className;
+            var viewName = className?.Split('.').Last() ?? fallbackName;
+            return new XamlDocument(source.RelativePath, codeBehindPath, viewName, className, root, null);
+        }
+        catch (XmlException exception)
+        {
+            logger.LogWarning(exception, "Unable to parse XAML source {Path}; it will remain searchable as text.", source.RelativePath);
+            return new XamlDocument(source.RelativePath, codeBehindPath, fallbackName, null, null, exception.Message);
+        }
+    }
+
+    private static IReadOnlyList<IndexedSymbol> ExtractXamlSymbols(XamlDocument document)
+    {
+        if (document.Root is null) return [];
+        var symbols = new List<IndexedSymbol>();
+        var rootLine = GetLine(document.Root);
+        var rootRelations = new List<IndexedRelation>();
+        if (document.ClassName is not null) rootRelations.Add(new IndexedRelation(document.ClassName, "code-behind"));
+        symbols.Add(new IndexedSymbol(document.ViewName, document.ViewQualifiedName, "XamlView", rootLine, document.Root.Name.LocalName, rootRelations));
+
+        foreach (var element in document.Root.DescendantsAndSelf())
+        {
+            var name = GetXamlName(element);
+            var relations = ExtractXamlRelations(element, document.ClassName);
+            if (name is null)
+            {
+                if (relations.Count == 0) continue;
+                name = element.Name.LocalName;
+            }
+            var qualified = $"XamlElement:{document.RelativePath}#{name}";
+            relations.Insert(0, new IndexedRelation(document.ViewQualifiedName, "part-of-view"));
+            symbols.Add(new IndexedSymbol(name, qualified, "XamlElement", GetLine(element), element.Name.LocalName, relations));
+        }
+        return symbols;
+    }
+
+    private static List<IndexedRelation> ExtractXamlRelations(XElement element, string? className)
+    {
+        var relations = new List<IndexedRelation>();
+        foreach (var attribute in element.Attributes())
+        {
+            var value = attribute.Value.Trim();
+            if (IsEventAttribute(attribute.Name.LocalName) && IsIdentifier(value) && className is not null)
+                relations.Add(new IndexedRelation($"{className}.{value}", "event-handler"));
+            else if (TryGetBindingPath(value, out var bindingPath))
+                relations.Add(new IndexedRelation($"Binding:{bindingPath}", "binding"));
+        }
+        return relations.GroupBy(relation => $"{relation.Kind}\u001F{relation.TargetName}", StringComparer.OrdinalIgnoreCase).Select(group => group.First()).ToList();
+    }
+
+    private static bool IsCSharpSource(SourceDocument source) => source.RelativePath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase);
+    private static bool IsXamlSource(SourceDocument source) => source.RelativePath.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase);
+    private static bool IsXamlCodeBehind(SourceDocument source) => source.RelativePath.EndsWith(".xaml.cs", StringComparison.OrdinalIgnoreCase);
+    private static bool IsWorkspaceProjectFile(string path) => path.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
+    private static bool IsProjectMetadataFile(string path)
+    {
+        var name = Path.GetFileName(path);
+        return IsWorkspaceProjectFile(path)
+            || path.EndsWith(".props", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith(".targets", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("global.json", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("NuGet.config", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Directory.Build.", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Directory.Packages.", StringComparison.OrdinalIgnoreCase);
+    }
+    private static bool IsXamlRelationship(string kind) => kind is "code-behind" or "code-behind-for" or "event-handler" or "part-of-view";
+    private static string? GetXamlName(XElement element) => element.Attribute(XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml"))?.Value
+        ?? element.Attribute("Name")?.Value;
+    private static bool IsEventAttribute(string name) => name is "Click" or "Loaded" or "Unloaded" or "Initialized" or "Closing" or "Closed" or "Activated" or "Deactivated"
+        or "MouseDown" or "MouseUp" or "MouseMove" or "MouseEnter" or "MouseLeave" or "MouseWheel" or "KeyDown" or "KeyUp" or "TextInput"
+        or "Drop" or "DragEnter" or "DragLeave" or "DragOver" or "Checked" or "Unchecked" or "Indeterminate" or "GotFocus" or "LostFocus"
+        || name.EndsWith("Changed", StringComparison.Ordinal) || name.EndsWith("Click", StringComparison.Ordinal) || name.EndsWith("Selected", StringComparison.Ordinal);
+    private static bool IsIdentifier(string value) => value.Length > 0 && SyntaxFacts.IsIdentifierStartCharacter(value[0]) && value.All(SyntaxFacts.IsIdentifierPartCharacter);
+    private static bool TryGetBindingPath(string value, out string path)
+    {
+        path = string.Empty;
+        if (!value.StartsWith("{Binding", StringComparison.OrdinalIgnoreCase)) return false;
+        var body = value[8..].Trim().TrimEnd('}').Trim();
+        var explicitPath = Regex.Match(body, @"(?:^|,)\s*Path\s*=\s*(?<path>[^,\s}]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        path = explicitPath.Success
+            ? explicitPath.Groups["path"].Value
+            : body.Split([',', ' ', '}'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? string.Empty;
+        if (path.Contains('=', StringComparison.Ordinal) || path.StartsWith('{')) path = string.Empty;
+        return path.Length > 0;
+    }
+
     private static string Display(ISymbol symbol) => symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
     private static CodeSearchResult WithRepository(CodeSearchResult result, RepositoryRecord repository) => result with { RepositoryName = repository.Name, RepositoryRoot = repository.RootPath, AbsolutePath = Path.Combine(repository.RootPath, result.Path) };
     private static SymbolRecord WithRepository(SymbolRecord result, RepositoryRecord repository) => result with { RepositoryName = repository.Name, RepositoryRoot = repository.RootPath, AbsolutePath = Path.Combine(repository.RootPath, result.Path) };
     private static RelationshipRecord WithRepository(RelationshipRecord result, RepositoryRecord repository) => result with { RepositoryName = repository.Name, RepositoryRoot = repository.RootPath, SourceAbsolutePath = Path.Combine(repository.RootPath, result.SourcePath) };
     private static bool IsReparsePoint(string path) { try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; } catch (IOException) { return true; } catch (UnauthorizedAccessException) { return true; } }
     private static int GetLine(SyntaxTree tree, SyntaxNode node) => tree.GetLineSpan(node.Span).StartLinePosition.Line + 1;
+    private static int GetLine(XElement element) => element is IXmlLineInfo lineInfo && lineInfo.HasLineInfo() ? lineInfo.LineNumber : 1;
     private static int EstimateTokens(string content) => Math.Max(1, (int)Math.Ceiling(content.Length / 4d));
     private static string ClipAroundTask(string content, string task, int maximumChars)
     {
@@ -369,6 +631,11 @@ public sealed class CodeContextEngineService(SqliteIndexStore store, IOptions<En
     }
 
     private sealed record SourceDocument(string RelativePath, string Content, string Hash, DateTimeOffset LastWriteUtc);
+    private sealed record ProjectMetadata(IReadOnlyList<string> ProjectFiles, string? Hash);
+    private sealed record XamlDocument(string RelativePath, string CodeBehindPath, string ViewName, string? ClassName, XElement? Root, string? ParseError)
+    {
+        public string ViewQualifiedName => $"XamlView:{RelativePath}";
+    }
     private sealed record ScoredRepository(RepositoryRecord Repository, int Score, string Reason);
 }
 

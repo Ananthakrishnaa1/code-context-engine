@@ -4,7 +4,7 @@ using Microsoft.Extensions.Options;
 namespace CodeContextEngine;
 
 /// <summary>SQLite-backed, repository-scoped metadata and FTS5 store.</summary>
-public sealed class SqliteIndexStore(IOptions<EngineOptions> options)
+public sealed class SqliteIndexStore(IOptions<EngineOptions> options) : IIndexStore
 {
     private readonly string _connectionString = CreateConnectionString(options.Value.DatabasePath);
     private readonly SemaphoreSlim _schemaLock = new(1, 1);
@@ -27,7 +27,9 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options)
                 INSERT OR IGNORE INTO SchemaInfo(Id, Version) VALUES(1, 0);
                 CREATE TABLE IF NOT EXISTS Repositories (
                   Id INTEGER PRIMARY KEY, Name TEXT NOT NULL, RootPath TEXT NOT NULL UNIQUE,
-                  CreatedUtc TEXT NOT NULL, UpdatedUtc TEXT NOT NULL, LastIndexedUtc TEXT NULL, IndexVersion INTEGER NOT NULL DEFAULT 0);
+                  SourceMode TEXT NOT NULL DEFAULT 'WorkingTree', RequestedRevision TEXT NULL,
+                  CreatedUtc TEXT NOT NULL, UpdatedUtc TEXT NOT NULL, LastIndexedUtc TEXT NULL, LastIndexedRevision TEXT NULL, IndexVersion INTEGER NOT NULL DEFAULT 0,
+                  ProjectConfigurationHash TEXT NULL);
                 CREATE TABLE IF NOT EXISTS Files (
                   Id INTEGER PRIMARY KEY, RepositoryId INTEGER NOT NULL REFERENCES Repositories(Id) ON DELETE CASCADE,
                   Path TEXT NOT NULL, Hash TEXT NOT NULL, LastWriteUtc TEXT NOT NULL, LastIndexedUtc TEXT NOT NULL,
@@ -45,7 +47,7 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options)
                 CREATE TABLE IF NOT EXISTS IndexJobs (
                   Id INTEGER PRIMARY KEY, RepositoryId INTEGER NOT NULL REFERENCES Repositories(Id) ON DELETE CASCADE, Kind TEXT NOT NULL,
                   Status TEXT NOT NULL, StartedUtc TEXT NOT NULL, CompletedUtc TEXT NULL, FilesScanned INTEGER NOT NULL DEFAULT 0,
-                  FilesChanged INTEGER NOT NULL DEFAULT 0, FilesDeleted INTEGER NOT NULL DEFAULT 0, Error TEXT NULL);
+                  FilesChanged INTEGER NOT NULL DEFAULT 0, FilesDeleted INTEGER NOT NULL DEFAULT 0, Error TEXT NULL, SourceRevision TEXT NULL);
                 CREATE TABLE IF NOT EXISTS QueryTraces (
                   Id TEXT PRIMARY KEY, RepositoryId INTEGER NOT NULL REFERENCES Repositories(Id) ON DELETE CASCADE, Tool TEXT NOT NULL,
                   Query TEXT NOT NULL, CreatedUtc TEXT NOT NULL, CandidateCount INTEGER NOT NULL, SelectedCount INTEGER NOT NULL,
@@ -55,8 +57,15 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options)
                   CreatedUtc TEXT NOT NULL, ExpiresUtc TEXT NOT NULL, PinnedSymbols TEXT NULL);
                 CREATE TABLE IF NOT EXISTS AuditEvents (
                   Id INTEGER PRIMARY KEY, OccurredUtc TEXT NOT NULL, Action TEXT NOT NULL, RepositoryId INTEGER NULL, Detail TEXT NOT NULL);
-                UPDATE SchemaInfo SET Version=1 WHERE Id=1 AND Version < 1;
                 """;
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            await EnsureRepositoryColumnAsync(connection, "ProjectConfigurationHash", "TEXT NULL", cancellationToken);
+            await EnsureRepositoryColumnAsync(connection, "SourceMode", "TEXT NOT NULL DEFAULT 'WorkingTree'", cancellationToken);
+            await EnsureRepositoryColumnAsync(connection, "RequestedRevision", "TEXT NULL", cancellationToken);
+            await EnsureRepositoryColumnAsync(connection, "LastIndexedRevision", "TEXT NULL", cancellationToken);
+            await EnsureIndexJobsColumnAsync(connection, "SourceRevision", "TEXT NULL", cancellationToken);
+            command = connection.CreateCommand();
+            command.CommandText = "UPDATE SchemaInfo SET Version=4 WHERE Id=1 AND Version < 4;";
             await command.ExecuteNonQueryAsync(cancellationToken);
             _initialized = true;
         }
@@ -79,23 +88,33 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options)
         catch (IOException) { return false; }
     }
 
-    public async Task<RepositoryRecord> GetOrAddRepositoryAsync(string rootPath, string? name, CancellationToken cancellationToken)
+    public async Task<RepositoryRecord> GetOrAddRepositoryAsync(RepositoryRegistration registration, CancellationToken cancellationToken)
     {
         await InitializeAsync(cancellationToken);
-        var normalized = NormalizeRoot(rootPath);
+        var normalized = NormalizeRoot(registration.RootPath);
         await using var connection = Open();
         await connection.OpenAsync(cancellationToken);
         var existing = await GetRepositoryByRootAsync(connection, normalized, cancellationToken);
-        if (existing is not null) return existing;
+        if (existing is not null)
+        {
+            if (existing.SourceMode == registration.SourceMode && string.Equals(existing.RequestedRevision, registration.Revision, StringComparison.Ordinal)) return existing;
+            var update = connection.CreateCommand();
+            update.CommandText = "UPDATE Repositories SET SourceMode=$mode,RequestedRevision=$revision,UpdatedUtc=$now WHERE Id=$id";
+            update.Parameters.AddWithValue("$mode", registration.SourceMode.ToString()); update.Parameters.AddWithValue("$revision", (object?)registration.Revision?.Trim() ?? DBNull.Value); update.Parameters.AddWithValue("$now", Iso(DateTimeOffset.UtcNow)); update.Parameters.AddWithValue("$id", existing.Id);
+            await update.ExecuteNonQueryAsync(cancellationToken);
+            return await GetRepositoryAsync(connection, existing.Id, cancellationToken) ?? throw new InvalidOperationException("Repository source configuration update failed.");
+        }
         var now = DateTimeOffset.UtcNow;
         var insert = connection.CreateCommand();
-        insert.CommandText = "INSERT INTO Repositories(Name, RootPath, CreatedUtc, UpdatedUtc) VALUES($name,$root,$now,$now); SELECT last_insert_rowid();";
-        insert.Parameters.AddWithValue("$name", name?.Trim() is { Length: > 0 } n ? n : Path.GetFileName(normalized));
+        insert.CommandText = "INSERT INTO Repositories(Name, RootPath, SourceMode, RequestedRevision, CreatedUtc, UpdatedUtc) VALUES($name,$root,$mode,$revision,$now,$now); SELECT last_insert_rowid();";
+        insert.Parameters.AddWithValue("$name", registration.Name?.Trim() is { Length: > 0 } n ? n : Path.GetFileName(normalized));
         insert.Parameters.AddWithValue("$root", normalized);
+        insert.Parameters.AddWithValue("$mode", registration.SourceMode.ToString());
+        insert.Parameters.AddWithValue("$revision", (object?)registration.Revision?.Trim() ?? DBNull.Value);
         insert.Parameters.AddWithValue("$now", Iso(now));
         var id = (long)(await insert.ExecuteScalarAsync(cancellationToken) ?? throw new InvalidOperationException("Repository creation failed."));
         await AuditAsync(connection, "repository.registered", id, normalized, cancellationToken);
-        return new RepositoryRecord(id, name?.Trim() is { Length: > 0 } display ? display : Path.GetFileName(normalized), normalized, now, now, null, 0);
+        return new RepositoryRecord(id, registration.Name?.Trim() is { Length: > 0 } display ? display : Path.GetFileName(normalized), normalized, registration.SourceMode, registration.Revision?.Trim(), now, now, null, null, 0);
     }
 
     public async Task<RepositoryRecord?> GetRepositoryByRootAsync(string rootPath, CancellationToken cancellationToken)
@@ -115,7 +134,7 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options)
     public async Task<IReadOnlyList<RepositoryRecord>> GetRepositoriesAsync(CancellationToken cancellationToken)
     {
         await InitializeAsync(cancellationToken); await using var connection = Open(); await connection.OpenAsync(cancellationToken);
-        var command = connection.CreateCommand(); command.CommandText = "SELECT Id,Name,RootPath,CreatedUtc,UpdatedUtc,LastIndexedUtc,IndexVersion FROM Repositories ORDER BY Name";
+        var command = connection.CreateCommand(); command.CommandText = "SELECT Id,Name,RootPath,SourceMode,RequestedRevision,CreatedUtc,UpdatedUtc,LastIndexedUtc,LastIndexedRevision,IndexVersion FROM Repositories ORDER BY Name";
         var result = new List<RepositoryRecord>(); await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken)) result.Add(ReadRepository(reader)); return result;
     }
@@ -135,6 +154,22 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options)
         await using var connection = Open(); await connection.OpenAsync(cancellationToken); var command = connection.CreateCommand();
         command.CommandText = "SELECT Id,Hash FROM Files WHERE RepositoryId=$repo AND Path=$path"; command.Parameters.AddWithValue("$repo", repositoryId); command.Parameters.AddWithValue("$path", path);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken); return await reader.ReadAsync(cancellationToken) ? new FileState(reader.GetInt64(0), reader.GetString(1)) : null;
+    }
+
+    public async Task<string?> GetProjectConfigurationHashAsync(long repositoryId, CancellationToken cancellationToken)
+    {
+        await InitializeAsync(cancellationToken);
+        await using var connection = Open(); await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand(); command.CommandText = "SELECT ProjectConfigurationHash FROM Repositories WHERE Id=$id"; command.Parameters.AddWithValue("$id", repositoryId);
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is null or DBNull ? null : (string)value;
+    }
+
+    public async Task SetProjectConfigurationHashAsync(long repositoryId, string? hash, CancellationToken cancellationToken)
+    {
+        await using var connection = Open(); await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand(); command.CommandText = "UPDATE Repositories SET ProjectConfigurationHash=$hash WHERE Id=$id"; command.Parameters.AddWithValue("$id", repositoryId); command.Parameters.AddWithValue("$hash", (object?)hash ?? DBNull.Value);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task UpsertFileAsync(long repositoryId, IndexedFile file, CancellationToken cancellationToken)
@@ -185,12 +220,12 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options)
         return stale.Count;
     }
 
-    public async Task<IndexJobRecord> CompleteJobAsync(IndexJobRecord job, int scanned, int changed, int deleted, Exception? error, CancellationToken cancellationToken)
+    public async Task<IndexJobRecord> CompleteJobAsync(IndexJobRecord job, int scanned, int changed, int deleted, Exception? error, string? sourceRevision, CancellationToken cancellationToken)
     {
         await using var connection = Open(); await connection.OpenAsync(cancellationToken); var completed = DateTimeOffset.UtcNow; var status = error is null ? "completed" : "failed";
-        var command = connection.CreateCommand(); command.CommandText = "UPDATE IndexJobs SET Status=$status,CompletedUtc=$completed,FilesScanned=$scanned,FilesChanged=$changed,FilesDeleted=$deleted,Error=$error WHERE Id=$id; UPDATE Repositories SET UpdatedUtc=$completed,LastIndexedUtc=CASE WHEN $status='completed' THEN $completed ELSE LastIndexedUtc END,IndexVersion=CASE WHEN $status='completed' THEN IndexVersion+1 ELSE IndexVersion END WHERE Id=$repo;";
-        command.Parameters.AddWithValue("$status", status); command.Parameters.AddWithValue("$completed", Iso(completed)); command.Parameters.AddWithValue("$scanned", scanned); command.Parameters.AddWithValue("$changed", changed); command.Parameters.AddWithValue("$deleted", deleted); command.Parameters.AddWithValue("$error", (object?)error?.Message ?? DBNull.Value); command.Parameters.AddWithValue("$id", job.Id); command.Parameters.AddWithValue("$repo", job.RepositoryId); await command.ExecuteNonQueryAsync(cancellationToken); await AuditAsync(connection, error is null ? "index.completed" : "index.failed", job.RepositoryId, $"job={job.Id}; changed={changed}; deleted={deleted}", cancellationToken);
-        return job with { Status = status, CompletedUtc = completed, FilesScanned = scanned, FilesChanged = changed, FilesDeleted = deleted, Error = error?.Message };
+        var command = connection.CreateCommand(); command.CommandText = "UPDATE IndexJobs SET Status=$status,CompletedUtc=$completed,FilesScanned=$scanned,FilesChanged=$changed,FilesDeleted=$deleted,Error=$error,SourceRevision=$revision WHERE Id=$id; UPDATE Repositories SET UpdatedUtc=$completed,LastIndexedUtc=CASE WHEN $status='completed' THEN $completed ELSE LastIndexedUtc END,LastIndexedRevision=CASE WHEN $status='completed' THEN $revision ELSE LastIndexedRevision END,IndexVersion=CASE WHEN $status='completed' THEN IndexVersion+1 ELSE IndexVersion END WHERE Id=$repo;";
+        command.Parameters.AddWithValue("$status", status); command.Parameters.AddWithValue("$completed", Iso(completed)); command.Parameters.AddWithValue("$scanned", scanned); command.Parameters.AddWithValue("$changed", changed); command.Parameters.AddWithValue("$deleted", deleted); command.Parameters.AddWithValue("$error", (object?)error?.Message ?? DBNull.Value); command.Parameters.AddWithValue("$revision", (object?)sourceRevision ?? DBNull.Value); command.Parameters.AddWithValue("$id", job.Id); command.Parameters.AddWithValue("$repo", job.RepositoryId); await command.ExecuteNonQueryAsync(cancellationToken); await AuditAsync(connection, error is null ? "index.completed" : "index.failed", job.RepositoryId, $"job={job.Id}; changed={changed}; deleted={deleted}; revision={sourceRevision ?? "working-tree"}", cancellationToken);
+        return job with { Status = status, CompletedUtc = completed, FilesScanned = scanned, FilesChanged = changed, FilesDeleted = deleted, Error = error?.Message, SourceRevision = sourceRevision };
     }
 
     public async Task<IReadOnlyList<CodeSearchResult>> SearchAsync(long repositoryId, string query, int limit, CancellationToken cancellationToken)
@@ -252,7 +287,7 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options)
 
     public async Task<IReadOnlyList<IndexJobRecord>> GetJobsAsync(long? repositoryId, CancellationToken cancellationToken)
     {
-        await using var connection = Open(); await connection.OpenAsync(cancellationToken); var command = connection.CreateCommand(); command.CommandText = "SELECT Id,RepositoryId,Kind,Status,StartedUtc,CompletedUtc,FilesScanned,FilesChanged,FilesDeleted,Error FROM IndexJobs WHERE ($repo IS NULL OR RepositoryId=$repo) ORDER BY Id DESC LIMIT 100"; command.Parameters.AddWithValue("$repo", (object?)repositoryId ?? DBNull.Value); return await ReadJobsAsync(command, cancellationToken);
+        await using var connection = Open(); await connection.OpenAsync(cancellationToken); var command = connection.CreateCommand(); command.CommandText = "SELECT Id,RepositoryId,Kind,Status,StartedUtc,CompletedUtc,FilesScanned,FilesChanged,FilesDeleted,Error,SourceRevision FROM IndexJobs WHERE ($repo IS NULL OR RepositoryId=$repo) ORDER BY Id DESC LIMIT 100"; command.Parameters.AddWithValue("$repo", (object?)repositoryId ?? DBNull.Value); return await ReadJobsAsync(command, cancellationToken);
     }
     public async Task<IReadOnlyList<QueryTraceRecord>> GetTracesAsync(int limit, CancellationToken cancellationToken)
     {
@@ -272,12 +307,34 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options)
     }
 
     private async Task AuditAsync(SqliteConnection connection, string action, long? repositoryId, string detail, CancellationToken cancellationToken) { var command = connection.CreateCommand(); command.CommandText = "INSERT INTO AuditEvents(OccurredUtc,Action,RepositoryId,Detail) VALUES($now,$action,$repo,$detail)"; command.Parameters.AddWithValue("$now", Iso(DateTimeOffset.UtcNow)); command.Parameters.AddWithValue("$action", action); command.Parameters.AddWithValue("$repo", (object?)repositoryId ?? DBNull.Value); command.Parameters.AddWithValue("$detail", detail); await command.ExecuteNonQueryAsync(cancellationToken); }
+    private static async Task EnsureRepositoryColumnAsync(SqliteConnection connection, string name, string definition, CancellationToken cancellationToken)
+    {
+        var command = connection.CreateCommand(); command.CommandText = "PRAGMA table_info(Repositories);";
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            while (await reader.ReadAsync(cancellationToken)) if (string.Equals(reader.GetString(1), name, StringComparison.OrdinalIgnoreCase)) return;
+        command = connection.CreateCommand(); command.CommandText = $"ALTER TABLE Repositories ADD COLUMN {name} {definition};";
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static async Task EnsureIndexJobsColumnAsync(SqliteConnection connection, string name, string definition, CancellationToken cancellationToken)
+    {
+        var command = connection.CreateCommand(); command.CommandText = "PRAGMA table_info(IndexJobs);";
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            while (await reader.ReadAsync(cancellationToken)) if (string.Equals(reader.GetString(1), name, StringComparison.OrdinalIgnoreCase)) return;
+        command = connection.CreateCommand(); command.CommandText = $"ALTER TABLE IndexJobs ADD COLUMN {name} {definition};";
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     private static async Task<IReadOnlyList<SymbolRecord>> ReadSymbolsAsync(SqliteCommand command, CancellationToken ct) { var result = new List<SymbolRecord>(); await using var reader = await command.ExecuteReaderAsync(ct); while (await reader.ReadAsync(ct)) result.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetString(6), reader.GetInt32(7), reader.IsDBNull(8) ? null : reader.GetString(8))); return result; }
     private static async Task<IReadOnlyList<RelationshipRecord>> ReadRelationshipsAsync(SqliteCommand command, CancellationToken ct) { var result = new List<RelationshipRecord>(); await using var reader = await command.ExecuteReaderAsync(ct); while (await reader.ReadAsync(ct)) result.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetString(6))); return result; }
-    private static async Task<IReadOnlyList<IndexJobRecord>> ReadJobsAsync(SqliteCommand command, CancellationToken ct) { var result = new List<IndexJobRecord>(); await using var reader = await command.ExecuteReaderAsync(ct); while (await reader.ReadAsync(ct)) result.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), ParseDate(reader.GetString(4)), reader.IsDBNull(5) ? null : ParseDate(reader.GetString(5)), reader.GetInt32(6), reader.GetInt32(7), reader.GetInt32(8), reader.IsDBNull(9) ? null : reader.GetString(9))); return result; }
-    private static RepositoryRecord ReadRepository(SqliteDataReader reader) => new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), ParseDate(reader.GetString(3)), ParseDate(reader.GetString(4)), reader.IsDBNull(5) ? null : ParseDate(reader.GetString(5)), reader.GetInt64(6));
-    private static async Task<RepositoryRecord?> GetRepositoryByRootAsync(SqliteConnection connection, string root, CancellationToken ct) { var command = connection.CreateCommand(); command.CommandText = "SELECT Id,Name,RootPath,CreatedUtc,UpdatedUtc,LastIndexedUtc,IndexVersion FROM Repositories WHERE RootPath=$root"; command.Parameters.AddWithValue("$root", root); await using var reader = await command.ExecuteReaderAsync(ct); return await reader.ReadAsync(ct) ? ReadRepository(reader) : null; }
-    private static async Task<RepositoryRecord?> GetRepositoryAsync(SqliteConnection connection, long id, CancellationToken ct) { var command = connection.CreateCommand(); command.CommandText = "SELECT Id,Name,RootPath,CreatedUtc,UpdatedUtc,LastIndexedUtc,IndexVersion FROM Repositories WHERE Id=$id"; command.Parameters.AddWithValue("$id", id); await using var reader = await command.ExecuteReaderAsync(ct); return await reader.ReadAsync(ct) ? ReadRepository(reader) : null; }
+    private static async Task<IReadOnlyList<IndexJobRecord>> ReadJobsAsync(SqliteCommand command, CancellationToken ct) { var result = new List<IndexJobRecord>(); await using var reader = await command.ExecuteReaderAsync(ct); while (await reader.ReadAsync(ct)) result.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), ParseDate(reader.GetString(4)), reader.IsDBNull(5) ? null : ParseDate(reader.GetString(5)), reader.GetInt32(6), reader.GetInt32(7), reader.GetInt32(8), reader.IsDBNull(9) ? null : reader.GetString(9), reader.IsDBNull(10) ? null : reader.GetString(10))); return result; }
+    private static RepositoryRecord ReadRepository(SqliteDataReader reader)
+    {
+        var sourceMode = Enum.TryParse<RepositorySourceMode>(reader.GetString(3), ignoreCase: true, out var parsed) ? parsed : RepositorySourceMode.WorkingTree;
+        return new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), sourceMode, reader.IsDBNull(4) ? null : reader.GetString(4), ParseDate(reader.GetString(5)), ParseDate(reader.GetString(6)), reader.IsDBNull(7) ? null : ParseDate(reader.GetString(7)), reader.IsDBNull(8) ? null : reader.GetString(8), reader.GetInt64(9));
+    }
+    private static async Task<RepositoryRecord?> GetRepositoryByRootAsync(SqliteConnection connection, string root, CancellationToken ct) { var command = connection.CreateCommand(); command.CommandText = "SELECT Id,Name,RootPath,SourceMode,RequestedRevision,CreatedUtc,UpdatedUtc,LastIndexedUtc,LastIndexedRevision,IndexVersion FROM Repositories WHERE RootPath=$root"; command.Parameters.AddWithValue("$root", root); await using var reader = await command.ExecuteReaderAsync(ct); return await reader.ReadAsync(ct) ? ReadRepository(reader) : null; }
+    private static async Task<RepositoryRecord?> GetRepositoryAsync(SqliteConnection connection, long id, CancellationToken ct) { var command = connection.CreateCommand(); command.CommandText = "SELECT Id,Name,RootPath,SourceMode,RequestedRevision,CreatedUtc,UpdatedUtc,LastIndexedUtc,LastIndexedRevision,IndexVersion FROM Repositories WHERE Id=$id"; command.Parameters.AddWithValue("$id", id); await using var reader = await command.ExecuteReaderAsync(ct); return await reader.ReadAsync(ct) ? ReadRepository(reader) : null; }
     private SqliteConnection Open() => new(_connectionString);
     private static string CreateConnectionString(string databasePath) { var full = Path.GetFullPath(databasePath); Directory.CreateDirectory(Path.GetDirectoryName(full) ?? throw new InvalidOperationException("Database path must include a directory.")); return new SqliteConnectionStringBuilder { DataSource = full, Mode = SqliteOpenMode.ReadWriteCreate, Cache = SqliteCacheMode.Shared, ForeignKeys = true }.ToString(); }
     private static string NormalizeRoot(string rootPath) { var full = Path.GetFullPath(rootPath); if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"Repository root does not exist: {full}"); return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }

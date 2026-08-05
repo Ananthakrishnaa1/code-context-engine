@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.Server;
+using System.Text.Json.Serialization;
 
 if (args.Contains("--stdio", StringComparer.OrdinalIgnoreCase))
 {
@@ -17,6 +18,7 @@ if (args.Contains("--stdio", StringComparer.OrdinalIgnoreCase))
 
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls(builder.Configuration["Urls"] ?? "http://127.0.0.1:7071");
+builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 ConfigureServices(builder.Services, builder.Configuration);
 builder.Services.AddMcpServer().WithHttpTransport(options => options.Stateless = true).WithTools<ContextMcpTools>();
 var app = builder.Build();
@@ -45,7 +47,7 @@ app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
     var status = exception switch { KeyNotFoundException => StatusCodes.Status404NotFound, DirectoryNotFoundException => StatusCodes.Status400BadRequest, ArgumentException => StatusCodes.Status400BadRequest, _ => StatusCodes.Status500InternalServerError };
     await Results.Problem(statusCode: status, title: status == 500 ? "Unexpected server error" : exception?.Message).ExecuteAsync(context);
 }));
-app.MapGet("/health", async (SqliteIndexStore store, CancellationToken ct) =>
+app.MapGet("/health", async (IIndexStore store, CancellationToken ct) =>
     await store.IsHealthyAsync(ct)
         ? Results.Ok(new { status = "ok", service = "code-context-engine", database = "ok" })
         : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "The index database is not healthy."));
@@ -65,7 +67,11 @@ dashboard.MapPost("/repositories", async Task<Results<Created<RepositoryRecord>,
     if (string.IsNullOrWhiteSpace(request.RootPath)) return TypedResults.BadRequest("rootPath is required.");
     var repository = await engine.RegisterRepositoryAsync(request, ct); return TypedResults.Created($"/api/dashboard/repositories/{repository.Id}", repository);
 });
-dashboard.MapPost("/repositories/{id:long}/reindex", async (long id, ICodeContextEngine engine, CancellationToken ct) => Results.Ok(await engine.IndexAsync(id, ct)));
+dashboard.MapPost("/repositories/{id:long}/reindex", async (long id, IIndexJobQueue queue, CancellationToken ct) =>
+{
+    await queue.EnqueueAsync(new IndexRequest(id, "dashboard", DateTimeOffset.UtcNow), ct);
+    return Results.Accepted($"/api/dashboard/repositories/{id}/index");
+});
 dashboard.MapGet("/repositories/{id:long}/index", async (long id, ICodeContextEngine engine, CancellationToken ct) => Results.Ok(await engine.GetJobsAsync(id, ct)));
 dashboard.MapGet("/index-jobs", async (ICodeContextEngine engine, CancellationToken ct) => Results.Ok(await engine.GetJobsAsync(null, ct)));
 dashboard.MapGet("/query-traces", async (int? limit, ICodeContextEngine engine, CancellationToken ct) => Results.Ok(await engine.GetQueryTracesAsync(limit ?? 50, ct)));
@@ -80,7 +86,14 @@ static void ConfigureServices(IServiceCollection services, IConfiguration config
     services.AddOptions<EngineOptions>().Bind(configuration.GetSection(EngineOptions.SectionName)).Validate(options => options.MaximumFileBytes > 0, "MaximumFileBytes must be positive.").ValidateOnStart();
     services.AddOptions<DashboardSecurityOptions>().Bind(configuration.GetSection(DashboardSecurityOptions.SectionName));
     services.AddSingleton<SqliteIndexStore>();
+    services.AddSingleton<IIndexStore>(provider => provider.GetRequiredService<SqliteIndexStore>());
+    services.AddSingleton<LocalFolderSourceSnapshotProvider>();
+    services.AddSingleton<LocalGitCommitSourceSnapshotProvider>();
+    services.AddSingleton<ISourceSnapshotProvider, LocalSourceSnapshotProvider>();
     services.AddSingleton<NativeFolderPicker>();
     services.AddSingleton<ICodeContextEngine, CodeContextEngineService>();
+    services.AddSingleton<InProcessIndexJobQueue>();
+    services.AddSingleton<IIndexJobQueue>(provider => provider.GetRequiredService<InProcessIndexJobQueue>());
+    services.AddHostedService(provider => provider.GetRequiredService<InProcessIndexJobQueue>());
     services.AddHostedService<RepositoryWatchService>();
 }

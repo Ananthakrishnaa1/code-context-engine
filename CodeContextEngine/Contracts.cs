@@ -1,8 +1,10 @@
 namespace CodeContextEngine;
 
-public sealed record RepositoryRegistration(string RootPath, string? Name = null);
-public sealed record RepositoryRecord(long Id, string Name, string RootPath, DateTimeOffset CreatedUtc, DateTimeOffset UpdatedUtc, DateTimeOffset? LastIndexedUtc, long IndexVersion);
-public sealed record IndexJobRecord(long Id, long RepositoryId, string Kind, string Status, DateTimeOffset StartedUtc, DateTimeOffset? CompletedUtc, int FilesScanned, int FilesChanged, int FilesDeleted, string? Error);
+public enum RepositorySourceMode { WorkingTree, GitCommit }
+
+public sealed record RepositoryRegistration(string RootPath, string? Name = null, RepositorySourceMode SourceMode = RepositorySourceMode.WorkingTree, string? Revision = null);
+public sealed record RepositoryRecord(long Id, string Name, string RootPath, RepositorySourceMode SourceMode, string? RequestedRevision, DateTimeOffset CreatedUtc, DateTimeOffset UpdatedUtc, DateTimeOffset? LastIndexedUtc, string? LastIndexedRevision, long IndexVersion);
+public sealed record IndexJobRecord(long Id, long RepositoryId, string Kind, string Status, DateTimeOffset StartedUtc, DateTimeOffset? CompletedUtc, int FilesScanned, int FilesChanged, int FilesDeleted, string? Error, string? SourceRevision = null);
 public sealed record IndexResult(IndexJobRecord Job, RepositoryRecord Repository);
 public sealed record SymbolRecord(long Id, long RepositoryId, long FileId, string Name, string QualifiedName, string Kind, string Path, int Line, string? Signature, string? RepositoryName = null, string? RepositoryRoot = null, string? AbsolutePath = null);
 public sealed record RelationshipRecord(long Id, long RepositoryId, long SourceSymbolId, string TargetName, string Kind, string SourceQualifiedName, string SourcePath, string? RepositoryName = null, string? RepositoryRoot = null, string? SourceAbsolutePath = null);
@@ -15,6 +17,49 @@ public sealed record DashboardSummary(int RepositoryCount, long FileCount, long 
 public sealed record GraphResult(IReadOnlyList<SymbolRecord> Nodes, IReadOnlyList<RelationshipRecord> Edges);
 public sealed record RepositorySelection(RepositoryRecord? Repository, string Query, int Confidence, IReadOnlyList<RepositoryMatch> Candidates, string Summary);
 public sealed record RepositoryMatch(long RepositoryId, string Name, string RootPath, int Score, string Reason);
+public sealed record SourceSnapshot(string RootPath, string? Revision = null, bool IsTemporary = false);
+public sealed record IndexRequest(long RepositoryId, string Reason, DateTimeOffset RequestedUtc);
+
+public interface IIndexStore
+{
+    Task InitializeAsync(CancellationToken cancellationToken);
+    Task<bool> IsHealthyAsync(CancellationToken cancellationToken);
+    Task<RepositoryRecord> GetOrAddRepositoryAsync(RepositoryRegistration registration, CancellationToken cancellationToken);
+    Task<RepositoryRecord?> GetRepositoryByRootAsync(string rootPath, CancellationToken cancellationToken);
+    Task<RepositoryRecord?> GetRepositoryAsync(long id, CancellationToken cancellationToken);
+    Task<IReadOnlyList<RepositoryRecord>> GetRepositoriesAsync(CancellationToken cancellationToken);
+    Task<IndexJobRecord> CreateJobAsync(long repositoryId, CancellationToken cancellationToken);
+    Task<FileState?> GetFileAsync(long repositoryId, string path, CancellationToken cancellationToken);
+    Task<string?> GetProjectConfigurationHashAsync(long repositoryId, CancellationToken cancellationToken);
+    Task SetProjectConfigurationHashAsync(long repositoryId, string? hash, CancellationToken cancellationToken);
+    Task UpsertFileAsync(long repositoryId, IndexedFile file, CancellationToken cancellationToken);
+    Task<int> DeleteMissingFilesAsync(long repositoryId, IReadOnlySet<string> paths, CancellationToken cancellationToken);
+    Task<IndexJobRecord> CompleteJobAsync(IndexJobRecord job, int scanned, int changed, int deleted, Exception? error, string? sourceRevision, CancellationToken cancellationToken);
+    Task<IReadOnlyList<CodeSearchResult>> SearchAsync(long repositoryId, string query, int limit, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SymbolRecord>> FindSymbolsAsync(long repositoryId, string name, int limit, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SymbolRecord>> FindReferenceSymbolsAsync(long repositoryId, string target, int limit, CancellationToken cancellationToken);
+    Task<IReadOnlyList<RelationshipRecord>> GetRelationsAsync(long repositoryId, string sourceOrTarget, int limit, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SymbolRecord>> GetSymbolsInPathsAsync(long repositoryId, IReadOnlyCollection<string> paths, CancellationToken cancellationToken);
+    Task<string?> GetFileContentAsync(long repositoryId, string path, CancellationToken cancellationToken);
+    Task TraceAsync(QueryTraceRecord trace, CancellationToken cancellationToken);
+    Task<DashboardSummary> GetSummaryAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<IndexJobRecord>> GetJobsAsync(long? repositoryId, CancellationToken cancellationToken);
+    Task<IReadOnlyList<QueryTraceRecord>> GetTracesAsync(int limit, CancellationToken cancellationToken);
+    Task<IReadOnlyList<SessionRecord>> GetSessionsAsync(CancellationToken cancellationToken);
+    Task UpsertSessionAsync(SessionRecord session, CancellationToken cancellationToken);
+    Task<bool> ClearSessionAsync(string id, CancellationToken cancellationToken);
+}
+
+public interface IIndexJobQueue
+{
+    Task EnqueueAsync(IndexRequest request, CancellationToken cancellationToken = default);
+}
+
+public interface ISourceSnapshotProvider
+{
+    Task<SourceSnapshot> GetSnapshotAsync(RepositoryRecord repository, CancellationToken cancellationToken = default);
+    ValueTask ReleaseSnapshotAsync(SourceSnapshot snapshot, CancellationToken cancellationToken = default);
+}
 
 public interface ICodeContextEngine
 {

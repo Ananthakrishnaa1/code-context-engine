@@ -14,3 +14,10 @@ Use other tools only when:
 - the user explicitly asks for a different source or method
 
 For repository search tasks, do not fall back to general-purpose search or other tools unless one of the exceptions above applies.
+
+Treat Code Context Engine results as indexed evidence, not necessarily the files currently open in the workspace. Before making a freshness-sensitive claim, use `resolve_repository` or `list_repositories` to identify the repository's `sourceMode`, `lastIndexedUtc`, and `lastIndexedRevision`:
+
+- `WorkingTree` means results represent the latest successful index of the registered local folder and can include local, uncommitted changes.
+- `GitCommit` means results represent the exact resolved `lastIndexedRevision`; do not assume uncommitted workspace files or Git submodules are included.
+
+When the source mode is `GitCommit`, include the resolved commit SHA in the response. If the index timestamp is too old for the question, state that limitation; MCP retrieval tools cannot re-index a repository.

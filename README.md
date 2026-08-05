@@ -4,7 +4,7 @@
 
 Local-first code intelligence for AI coding assistants.
 
-Code Context Engine indexes C# repositories into a persistent symbol and relationship graph, then exposes focused retrieval tools through the Model Context Protocol (MCP). AI assistants can search, trace dependencies, understand change impact, and assemble token-bounded context without repeatedly reading an entire repository.
+Code Context Engine indexes C# and WPF-style XAML repositories into a persistent symbol and relationship graph, then exposes focused retrieval tools through the Model Context Protocol (MCP). AI assistants can search, trace dependencies, understand change impact, and assemble token-bounded context without repeatedly reading an entire repository.
 
 ## Why it exists
 
@@ -14,7 +14,7 @@ Traditional document-only retrieval can find text, but it does not reliably expl
 
 ```mermaid
 flowchart LR
-    A[ C# repository ] --> B[ Scanner ]
+    A[ C# + XAML repository ] --> B[ Scanner ]
     B --> C[ Roslyn analyzer ]
     C --> D[ SQLite symbol graph + FTS5 ]
     D --> E[ Retrieval and ranking ]
@@ -23,7 +23,7 @@ flowchart LR
     D --> H[ Local dashboard and query traces ]
 ```
 
-The engine uses hash-based incremental indexing: unchanged files are skipped, changed files are re-analyzed, and deleted, ignored, unreadable, or oversized entries are removed from the persisted index. After the first index, a local file watcher automatically debounces `.cs` changes and refreshes the affected repository.
+The engine uses hash-based incremental indexing: unchanged files are skipped, changed files are re-analyzed, and deleted, ignored, unreadable, or oversized entries are removed from the persisted index. When a repository contains a `.sln` or `.csproj`, C# analysis is loaded through Roslyn's `MSBuildWorkspace`, so project references, build properties, and conditional compilation participate in semantic resolution. After the first index, a local file watcher automatically debounces `.cs` and `.xaml` changes and refreshes the affected repository.
 
 For an organization-wide Azure DevOps deployment that indexes approved `main` branches and serves authenticated MCP clients, see the [central-service implementation design](docs/AZURE_DEVOPS_CENTRAL_SERVICE_IMPLEMENTATION.md).
 
@@ -40,6 +40,7 @@ Open `http://127.0.0.1:7071/` to see the local operations dashboard. The overvie
 - MCP endpoint status.
 - Repository registration with **Choose folder** and **Register repository** actions.
 - Last indexed timestamp and index version for every repository.
+- An accessible animated status while a manual or watched index job is running.
 - Recent query traces with tool name, query, candidate count, and latency.
 
 The dashboard is intended for operators and developers who want to confirm that a repository is indexed before asking an AI assistant to use it.
@@ -220,8 +221,8 @@ The engine also records selected files, estimated tokens, candidate count, and l
 
 | Capability | What it provides |
 | --- | --- |
-| C# indexing | Source scanning with generated/build output exclusions. |
-| Semantic analysis | Roslyn-resolved types, methods, properties, inheritance, implementations, and method calls. |
+| C# and XAML indexing | Source scanning with generated/build output exclusions. |
+| Project-aware semantic and markup analysis | MSBuildWorkspace-resolved C# types, methods, properties, inheritance, implementations, and method calls across project references; XAML views, named elements, bindings, event handlers, and code-behind links. |
 | Relationship graph | Calls, inheritance, implementation, and bounded dependency traversal. |
 | Hybrid retrieval | SQLite FTS5 keyword search plus symbol and relationship lookup. |
 | Context assembly | Ranked snippets constrained by an explicit token budget. |
@@ -234,7 +235,7 @@ The engine also records selected files, estimated tokens, candidate count, and l
 ### Requirements
 
 - .NET SDK 9 or later
-- A C# repository to index
+- A C# repository, optionally with WPF-style `.xaml` and `.xaml.cs` files, to index
 - Codex or VS Code with GitHub Copilot Chat for MCP-assisted workflows
 
 ```bash
@@ -257,6 +258,34 @@ dotnet run --project CodeContextEngine
 
 The server is bound to loopback by default.
 
+### Local infrastructure with hosted-service seams
+
+The local build keeps its simple defaults while exposing the boundaries needed for a shared deployment:
+
+| Boundary | Local implementation | Hosted replacement |
+| --- | --- | --- |
+| `IIndexStore` | `SqliteIndexStore` | PostgreSQL-backed index store |
+| `IIndexJobQueue` | `InProcessIndexJobQueue` background worker | Durable queue and independent workers |
+| `ISourceSnapshotProvider` | Registered local folder | Git/Azure DevOps commit-SHA snapshot provider |
+
+The dashboard and watcher enqueue index requests, so MCP retrieval remains responsive while indexing runs in the local worker. A dashboard re-index request returns `202 Accepted`; the dashboard shows its animated status until the resulting job completes. `CodeContextEngineService.IndexAsync` remains available for local tests and future worker implementations that execute a queued request.
+
+### Optional local Git commit snapshots
+
+**Working tree** remains the default: the engine indexes the files currently present in the registered folder and watches local source changes.
+
+Choose **Git commit** in the dashboard when the folder is a local Git repository and you need an immutable snapshot. Optionally enter `HEAD`, a branch, tag, or commit SHA; an empty value means `HEAD`. The engine resolves that ref to a full commit SHA, uses `git archive` to create an isolated temporary snapshot, indexes only that committed content, records the resolved SHA on the repository and index job, then removes the temporary snapshot.
+
+```json
+{
+  "rootPath": "/absolute/path/to/local-git-repository",
+  "sourceMode": "GitCommit",
+  "revision": "main"
+}
+```
+
+This mode never sends source to GitHub, Azure DevOps, or any other remote service. It uses the commits already available in the local clone, excludes uncommitted working-tree files, and does not watch local file edits; queue a re-index after the selected ref changes. Git submodule contents are not included by `git archive` and must be indexed as separate repositories if needed.
+
 ### Register and index a repository
 
 1. Open the dashboard.
@@ -264,7 +293,15 @@ The server is bound to loopback by default.
 3. Click **Register**.
 4. Click **Re-index**.
 
-After the first index, local `.cs` changes are picked up automatically (with a short debounce). **Re-index** remains useful when you change ignore rules or want to force an immediate refresh. Hashing ensures unchanged files are skipped.
+After the first index, local `.cs` and `.xaml` changes are picked up automatically (with a short debounce). **Re-index** remains useful when you change ignore rules or want to force an immediate refresh. Hashing ensures unchanged files are skipped.
+
+### Project-aware C# indexing
+
+If the registered folder contains a solution (`.sln`), the engine loads the root-level solution (or a deterministic selection when several exist) through Roslyn's `MSBuildWorkspace`, then loads any remaining discovered C# projects (`.csproj`). This makes semantic relationships reflect the repository's actual build graph: `ProjectReference` dependencies, compiler constants such as `DefineConstants`, target-framework settings, and referenced assemblies are available when symbols and method calls are resolved. When a source file is loaded for multiple target frameworks, its compatible symbols and relationships are merged rather than depending on project load order.
+
+For example, a method in `Orders.Api` that calls an interface declared in `Orders.Application` is indexed as a relationship to the fully-qualified interface method, rather than an unresolved text-level call.
+
+Only C# files that pass the engine's normal source scan and ignore rules are persisted. The engine does not build or execute repository code. Changes to project metadata—including `.sln`, `.csproj`, `.props`, `.targets`, `Directory.Build.*`, `Directory.Packages.*`, `global.json`, and `NuGet.config`—automatically trigger a full C# semantic refresh, even when no source file changed. For a loose-source folder with no `.sln` or `.csproj`—or if MSBuild cannot load its project metadata—the engine logs the condition and safely falls back to its source-only Roslyn compilation, preserving basic indexing and search.
 
 The same workflow is available through the management API:
 
@@ -410,7 +447,7 @@ If the port is already occupied, stop the existing engine process before startin
 
 ### No repository or symbol results
 
-Register and index the correct repository. The watcher handles later C# changes automatically; use **Re-index** after changing `.gitignore` or `.code-contextignore`. The engine indexes C# (`.cs`) files, skips symlinks/reparse points and generated files, honors excluded directories plus basic ignore patterns, and enforces `MaximumFileBytes`.
+Register and index the correct repository. The watcher handles later C# and XAML changes automatically; use **Re-index** after changing `.gitignore` or `.code-contextignore`. The engine indexes C# (`.cs`, including `.xaml.cs`) and XAML (`.xaml`) files, skips symlinks/reparse points and generated files, honors excluded directories plus basic ignore patterns, and enforces `MaximumFileBytes`.
 
 ### Folder picker fails
 
@@ -432,7 +469,6 @@ The reference architecture is documented in [Comprehensive_Code_Context_Engine_A
 ## Roadmap
 
 - Semantic/vector retrieval alongside FTS5.
-- Solution/project-aware analysis using MSBuildWorkspace (the current semantic compilation covers indexed C# source but does not load project-specific references).
 - Cross-language analyzers.
 - Rich graph visualization and comparative ranking experiments.
 - Authentication, RBAC, encrypted-at-rest storage, audit retention policy, and enterprise deployment controls.
