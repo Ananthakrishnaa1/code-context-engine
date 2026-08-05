@@ -185,9 +185,97 @@
     .info-note svg { color:#73737b; }
     @media (max-width:820px) { .content { width:calc(100% - 36px); } }
     @media (max-width:520px) { .content { width:calc(100% - 30px); } }
+
+    /* Landing page */
+    .app-shell { display:none; }
+    body.show-dashboard .landing { display:none; }
+    body.show-dashboard .app-shell { display:grid; }
+    .landing { overflow:hidden; color:#171717; background:#fff; }
+    .landing a { color:inherit; text-decoration:none; }
+    .landing-shell { width:min(calc(100% - 48px),1200px); margin:0 auto; }
+    .landing-nav { display:flex; align-items:center; justify-content:space-between; height:76px; border-bottom:1px solid #ececf1; }
+    .landing-brand { display:flex; align-items:center; gap:9px; font-size:15px; font-weight:750; letter-spacing:-.025em; }
+    .landing-brand img { width:28px; height:28px; }
+    .landing-nav-links { display:flex; align-items:center; gap:27px; color:#5f5f66; font-size:13px; font-weight:600; }
+    .landing-nav-links a:hover { color:#171717; }
+    .landing-nav-actions { display:flex; align-items:center; gap:15px; color:#4d4d54; font-size:13px; font-weight:650; }
+    .landing-button { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:42px; padding:0 16px; border:1px solid #171717; border-radius:8px; color:#fff; background:#171717; font-size:13px; font-weight:700; transition:transform .2s ease,background .2s ease; }
+    .landing-button:hover { background:#38383d; transform:translateY(-2px); }
+    .landing-button.ghost { color:#171717; background:#fff; }
+    .landing-button.ghost:hover { background:#f5f5f5; }
+    .hero-landing { display:grid; grid-template-columns:1fr .92fr; align-items:center; gap:72px; min-height:620px; padding:72px 0; }
+    .landing-eyebrow { display:inline-flex; align-items:center; gap:7px; color:#5f5f66; font-size:11px; font-weight:750; letter-spacing:.11em; text-transform:uppercase; }
+    .landing-eyebrow::before { content:""; width:6px; height:6px; border-radius:50%; background:#171717; }
+    .hero-landing h1 { max-width:650px; margin:18px 0; color:#171717; font-size:clamp(46px,6vw,76px); font-weight:720; line-height:.97; letter-spacing:-.065em; }
+    .hero-copy-landing { max-width:500px; margin:0; color:#5f5f66; font-size:17px; line-height:1.55; }
+    .hero-actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:28px; }
+    .hero-note { margin-top:16px; color:#8a8a93; font-size:11px; }
+    .hero-map { position:relative; min-height:410px; border:1px solid #e2e2e6; border-radius:17px; background:#fafafa; box-shadow:0 20px 45px #1717170c; animation:rise .75s .12s both; }
+    .map-topbar { display:flex; align-items:center; gap:5px; height:43px; padding:0 15px; border-bottom:1px solid #e7e7ea; }
+    .map-dot { width:7px; height:7px; border-radius:50%; background:#b8b8bf; }
+    .map-name { margin-left:5px; color:#73737b; font:11px ui-monospace,SFMono-Regular,Menlo,monospace; }
+    .map-canvas { position:absolute; inset:43px 0 0; overflow:hidden; background-image:linear-gradient(#ededf0 1px,transparent 1px),linear-gradient(90deg,#ededf0 1px,transparent 1px); background-size:27px 27px; }
+    .map-line { position:absolute; height:1px; background:#a8a8ae; transform-origin:left center; }
+    .line-one { top:97px; left:83px; width:185px; transform:rotate(23deg); }.line-two { top:214px; left:102px; width:198px; transform:rotate(-28deg); }.line-three { top:152px; left:235px; width:114px; transform:rotate(55deg); }.line-four { top:270px; left:250px; width:140px; transform:rotate(-20deg); }
+    .map-node { position:absolute; display:grid; place-items:center; width:16px; height:16px; border:3px solid #171717; border-radius:50%; background:#fff; animation:pulse 2.7s infinite; }
+    .map-node::after { content:attr(data-name); position:absolute; top:23px; left:50%; padding:4px 6px; border:1px solid #e0e0e4; border-radius:4px; color:#49494f; background:#fff; font:10px ui-monospace,SFMono-Regular,Menlo,monospace; white-space:nowrap; transform:translateX(-50%); }
+    .node-a { top:86px; left:72px; }.node-b { top:159px; left:243px; animation-delay:.5s; }.node-c { top:264px; left:94px; animation-delay:1s; }.node-d { top:241px; left:338px; animation-delay:1.5s; }.node-e { top:146px; left:347px; animation-delay:2s; }
+    .map-prompt { position:absolute; right:18px; bottom:18px; left:18px; display:flex; align-items:center; justify-content:space-between; padding:11px 12px; border:1px solid #d9d9de; border-radius:7px; color:#6f6f78; background:#fff; font:11px ui-monospace,SFMono-Regular,Menlo,monospace; }
+    .map-prompt span:last-child { display:grid; place-items:center; width:19px; height:19px; border-radius:4px; color:#fff; background:#171717; font-family:Arial,sans-serif; }
+    .logo-strip { display:flex; align-items:center; gap:28px; padding:19px 0; border-top:1px solid #ececf1; border-bottom:1px solid #ececf1; color:#8a8a93; font-size:11px; font-weight:700; letter-spacing:.09em; text-transform:uppercase; }
+    .logo-strip span:not(:first-child) { color:#3f3f46; font-size:12px; letter-spacing:.02em; }
+    .landing-section { padding:118px 0; }
+    .section-kicker { color:#73737b; font-size:11px; font-weight:750; letter-spacing:.1em; text-transform:uppercase; }
+    .section-heading { max-width:720px; margin:13px 0 0; color:#171717; font-size:clamp(31px,4.2vw,52px); font-weight:720; line-height:1.04; letter-spacing:-.052em; }
+    .section-copy { max-width:590px; margin:18px 0 0; color:#67676f; font-size:16px; line-height:1.55; }
+    .problem-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:45px; }
+    .problem-card { min-height:230px; padding:22px; border:1px solid #e5e5e9; border-radius:12px; background:#fff; transition:transform .2s ease,border-color .2s ease; }
+    .problem-card:hover { border-color:#a9a9af; transform:translateY(-4px); }
+    .problem-number { color:#8a8a93; font:11px ui-monospace,SFMono-Regular,Menlo,monospace; }
+    .problem-card h3 { margin:58px 0 8px; color:#27272a; font-size:17px; letter-spacing:-.03em; }
+    .problem-card p { margin:0; color:#6f6f78; font-size:13px; line-height:1.55; }
+    .solution-wrap { background:#171717; color:#fff; }
+    .solution-wrap .section-kicker { color:#a5a5ad; }.solution-wrap .section-heading { color:#fff; }.solution-wrap .section-copy { color:#cacad0; }
+    .solution-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:1px; margin-top:48px; border:1px solid #3e3e44; background:#3e3e44; }
+    .solution-card { min-height:265px; padding:24px; background:#171717; }
+    .solution-icon { display:grid; place-items:center; width:34px; height:34px; border:1px solid #5b5b62; border-radius:7px; color:#fff; font-size:16px; }
+    .solution-card h3 { margin:52px 0 8px; color:#fff; font-size:18px; letter-spacing:-.03em; }.solution-card p { margin:0; color:#b3b3bb; font-size:13px; line-height:1.55; }
+    .stats-row { display:grid; grid-template-columns:repeat(3,1fr); border:1px solid #e1e1e5; border-radius:12px; overflow:hidden; }
+    .stat { padding:26px; border-right:1px solid #e7e7ea; }.stat:last-child { border-right:0; }.stat-value { color:#171717; font-size:34px; font-weight:720; letter-spacing:-.055em; }.stat-label { margin-top:4px; color:#6f6f78; font-size:12px; }
+    .quote-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:45px; }
+    .quote-card { display:flex; flex-direction:column; min-height:250px; padding:23px; border:1px solid #e5e5e9; border-radius:12px; background:#fff; }
+    .quote-mark { color:#171717; font:38px Georgia,serif; line-height:.7; }.quote-card blockquote { margin:20px 0 0; color:#34343a; font-size:16px; line-height:1.45; letter-spacing:-.02em; }.quote-person { margin-top:auto; padding-top:22px; color:#7b7b83; font-size:11px; line-height:1.45; }
+    .feedback-note { margin-top:14px; color:#9a9aa1; font-size:10px; }
+    .final-cta { display:flex; align-items:center; justify-content:space-between; gap:28px; padding:61px 0; border-top:1px solid #e7e7ea; }.final-cta .section-heading { max-width:620px; margin:0; font-size:clamp(30px,4vw,48px); }
+    .landing-footer { display:flex; justify-content:space-between; padding:24px 0 34px; color:#8a8a93; font-size:11px; }.footer-logo { color:#3f3f46; font-weight:700; }
+    .landing .animate-in { animation:rise .65s both; }.landing .animate-delay { animation-delay:.1s; }.landing .animate-delay-2 { animation-delay:.2s; }
+    @keyframes rise { from { opacity:0; transform:translateY(14px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes pulse { 0%,100% { box-shadow:0 0 0 0 #17171718; } 50% { box-shadow:0 0 0 9px #17171700; } }
+    @media (prefers-reduced-motion:reduce) { .landing * { animation-duration:.01ms !important; animation-iteration-count:1 !important; transition:none !important; } }
+    @media (max-width:820px) { .landing-shell { width:min(calc(100% - 36px),620px); }.landing-nav-links { display:none; }.hero-landing { grid-template-columns:1fr; gap:35px; min-height:0; padding:62px 0; }.hero-map { min-height:360px; }.landing-section { padding:80px 0; }.problem-grid,.quote-grid { grid-template-columns:1fr; }.solution-grid { grid-template-columns:1fr; }.solution-card { min-height:210px; }.stats-row { grid-template-columns:1fr; }.stat { border-right:0; border-bottom:1px solid #e7e7ea; }.stat:last-child { border-bottom:0; }.final-cta { display:block; }.final-cta .landing-button { margin-top:24px; } }
+    @media (max-width:480px) { .landing-shell { width:calc(100% - 30px); }.landing-nav { height:64px; }.landing-nav-actions > a { display:none; }.hero-landing h1 { font-size:45px; }.hero-copy-landing { font-size:15px; }.hero-map { min-height:325px; }.map-node::after { font-size:8px; }.node-e { left:303px; }.line-four { width:100px; }.logo-strip { gap:14px; overflow:hidden; white-space:nowrap; }.logo-strip span:nth-last-child(-n+2) { display:none; }.landing-section { padding:65px 0; } }
   </style>
 </head>
 <body>
+  <div class="landing">
+    <div class="landing-shell">
+      <header class="landing-nav"><a class="landing-brand" href="#top"><img src="/lineage-mark.svg" alt=""><span>Lineage</span></a><nav class="landing-nav-links" aria-label="Landing navigation"><a href="#problem">The problem</a><a href="#solution">How it works</a><a href="#feedback">Feedback</a></nav><div class="landing-nav-actions"><a href="#solution">How it works</a><button class="landing-button" data-launch>Open workspace <span>→</span></button></div></header>
+      <main id="top">
+        <section class="hero-landing">
+          <div><div class="landing-eyebrow animate-in">Codebase intelligence</div><h1 class="animate-in animate-delay">Stop asking your AI to guess.</h1><p class="hero-copy-landing animate-in animate-delay-2">Lineage turns the codebase into reliable, connected context—so every answer starts with the structure that actually exists.</p><div class="hero-actions animate-in animate-delay-2"><button class="landing-button" data-launch>Open Lineage <span>→</span></button><a class="landing-button ghost" href="#solution">See how it works</a></div><div class="hero-note animate-in animate-delay-2">Local-first · MCP native · Built for engineering teams</div></div>
+          <div class="hero-map" aria-label="Animated view of codebase relationships"><div class="map-topbar"><span class="map-dot"></span><span class="map-dot"></span><span class="map-dot"></span><span class="map-name">lineage / dependency-map</span></div><div class="map-canvas"><i class="map-line line-one"></i><i class="map-line line-two"></i><i class="map-line line-three"></i><i class="map-line line-four"></i><i class="map-node node-a" data-name="Order"></i><i class="map-node node-b" data-name="Service"></i><i class="map-node node-c" data-name="API"></i><i class="map-node node-d" data-name="Storage"></i><i class="map-node node-e" data-name="Events"></i><div class="map-prompt"><span>Trace dependencies for OrderService</span><span>↑</span></div></div></div>
+        </section>
+        <div class="logo-strip"><span>Built for teams shipping</span><span>.NET</span><span>TypeScript</span><span>Python</span><span>Go</span><span>Java</span></div>
+
+        <section class="landing-section" id="problem"><div class="section-kicker">The problem</div><h2 class="section-heading">Your codebase has the answers. Your AI just can’t see the connections.</h2><p class="section-copy">Files and embeddings are not architecture. Without the relationships between symbols, changes, and dependencies, every AI conversation begins with partial context.</p><div class="problem-grid"><article class="problem-card"><div class="problem-number">01 / Context resets</div><h3>Every prompt starts over</h3><p>Teams repeat repository history, conventions, and implementation details in every new task.</p></article><article class="problem-card"><div class="problem-number">02 / Search is flat</div><h3>Files don’t explain impact</h3><p>Finding a symbol is easy. Understanding what calls it, owns it, and breaks with it is not.</p></article><article class="problem-card"><div class="problem-number">03 / Trust disappears</div><h3>Guesses enter the workflow</h3><p>When context is incomplete, plausible-looking answers become expensive production mistakes.</p></article></div></section>
+      </main>
+    </div>
+
+    <section class="solution-wrap" id="solution"><div class="landing-shell landing-section"><div class="section-kicker">What Lineage solves</div><h2 class="section-heading">The right context, before the first token.</h2><p class="section-copy">Lineage builds a durable map of your codebase, then serves exactly the evidence an agent needs to reason safely.</p><div class="solution-grid"><article class="solution-card"><div class="solution-icon">01</div><h3>Index structure</h3><p>Extract symbols, source, and relationships into a local knowledge graph that mirrors the code you ship.</p></article><article class="solution-card"><div class="solution-icon">02</div><h3>Retrieve evidence</h3><p>Find the implementation and its relevant neighbors—not a pile of loosely matched files.</p></article><article class="solution-card"><div class="solution-icon">03</div><h3>Trace impact</h3><p>Give agents the dependency path behind a change so they can act with confidence and explain why.</p></article></div></div></section>
+
+    <div class="landing-shell"><section class="landing-section"><div class="stats-row"><div class="stat"><div class="stat-value">1 map</div><div class="stat-label">for every repository</div></div><div class="stat"><div class="stat-value">MCP</div><div class="stat-label">native by design</div></div><div class="stat"><div class="stat-value">Local</div><div class="stat-label">source stays in your environment</div></div></div></section><section class="landing-section" id="feedback"><div class="section-kicker">Customer feedback</div><h2 class="section-heading">Context that feels like another senior engineer joined the thread.</h2><div class="quote-grid"><figure class="quote-card"><div class="quote-mark">“</div><blockquote>It gives our agents the one thing we were missing: a reliable understanding of what sits around the code they found.</blockquote><figcaption class="quote-person">Engineering lead<br>Design partner · Infrastructure</figcaption></figure><figure class="quote-card"><div class="quote-mark">“</div><blockquote>We stopped pasting files into prompts. The retrieval is smaller, faster, and far more useful than keyword search.</blockquote><figcaption class="quote-person">Staff engineer<br>Design partner · SaaS platform</figcaption></figure><figure class="quote-card"><div class="quote-mark">“</div><blockquote>The dependency trace makes reviews easier. We can see why an agent chose a change, not only what it changed.</blockquote><figcaption class="quote-person">Platform lead<br>Design partner · Developer tools</figcaption></figure></div><div class="feedback-note">Illustrative design-partner feedback. Replace with approved customer quotes before public release.</div></section><section class="final-cta"><h2 class="section-heading">Make your codebase the source of truth for every AI workflow.</h2><button class="landing-button" data-launch>Open the workspace <span>→</span></button></section><footer class="landing-footer"><span class="footer-logo">Lineage · Codebase intelligence</span><span>Local-first repository context</span></footer></div>
+  </div>
+
   <div class="app-shell">
     <aside class="sidebar" aria-label="Main navigation">
       <div class="brand"><div class="mark"><img src="/lineage-mark.svg" alt="Lineage"></div><div><div class="brand-name">Lineage</div><div class="brand-meta">CODEBASE INTELLIGENCE</div></div></div>
@@ -237,6 +325,9 @@
     document.querySelectorAll('[data-tab]').forEach(item=>item.addEventListener('click',()=>activateTab(item.dataset.tab)));
     document.querySelectorAll('[data-open-tab]').forEach(item=>item.addEventListener('click',()=>activateTab(item.dataset.openTab)));
     $('add-repository').onclick=()=>{activateTab('repositories'); $('root').focus();};
+    function openWorkspace() { document.body.classList.add('show-dashboard'); history.replaceState(null,'','#workspace'); window.scrollTo({top:0,behavior:'auto'}); }
+    document.querySelectorAll('[data-launch]').forEach(item=>item.addEventListener('click',openWorkspace));
+    if (location.hash === '#workspace') document.body.classList.add('show-dashboard');
     const statusBadge=status=>`<span class="badge ${esc(String(status).toLowerCase())}">${esc(status)}</span>`;
     function repositoryRows(repositories,activeIndexes,compact=false) { return repositories.map(r=>{const revision=r.lastIndexedRevision||r.requestedRevision; const source=r.sourceMode==='GitCommit'?`Git commit${revision?` · ${revision.slice(0,12)}`:''}`:'Working tree'; const action=activeIndexes.has(r.id)?indexingLabel:`<button class="table-action" onclick="reindex(${r.id},this)">Re-index</button>`; return compact?`<tr><td><strong>${esc(r.name)}</strong></td><td>${esc(source)}</td><td>${esc(r.lastIndexedUtc?new Date(r.lastIndexedUtc).toLocaleString():'Not indexed')}</td><td>${action}</td></tr>`:`<tr><td><strong>${esc(r.name)}</strong></td><td>${esc(source)}</td><td><code title="${esc(r.rootPath)}">${esc(r.rootPath)}</code></td><td>${esc(r.lastIndexedUtc?new Date(r.lastIndexedUtc).toLocaleString():'Not indexed')}</td><td>${esc(r.indexVersion)}</td><td>${action}</td></tr>`; }).join(''); }
     async function load() { try { const [summary,repositories,jobs,traces]=await Promise.all([fetch(api+'/summary').then(r=>r.json()),fetch(api+'/repositories').then(r=>r.json()),fetch(api+'/index-jobs').then(r=>r.json()),fetch(api+'/query-traces?limit=10').then(r=>r.json())]); const activeIndexes=new Set(jobs.filter(job=>job.status==='running').map(job=>job.repositoryId)); let completedRequest=false; for(const [id,requestedAt] of pendingIndexes){const job=jobs.find(candidate=>candidate.repositoryId===id&&new Date(candidate.startedUtc).getTime()>=requestedAt-1000); if(!job||job.status==='running'){activeIndexes.add(id);continue;} pendingIndexes.delete(id);completedRequest=true;} setIndexingState(activeIndexes.size>0); if(completedRequest){$('message').className='';$('message').textContent='Index complete.';} const metrics=[['Repositories',summary.repositoryCount],['Files indexed',summary.fileCount],['Symbols',summary.symbolCount],['Relationships',summary.relationshipCount],['Failed jobs',summary.failedJobs],['Active sessions',summary.activeSessions]]; $('metrics').innerHTML=metrics.map(([name,value])=>`<div class="metric"><div class="metric-label">${esc(name)}</div><div class="number">${esc(value)}</div></div>`).join(''); $('repository-count').textContent=summary.repositoryCount; const fullRows=repositoryRows(repositories,activeIndexes); const summaryRows=repositoryRows(repositories.slice(0,5),activeIndexes,true); $('repositories').innerHTML=fullRows||'<tr><td class="empty" colspan="6">No repositories registered yet.</td></tr>'; $('repositories-summary').innerHTML=summaryRows||'<tr><td class="empty" colspan="4">No repositories registered yet.</td></tr>'; $('jobs').innerHTML=jobs.slice(0,20).map(j=>`<tr><td>${esc(new Date(j.startedUtc).toLocaleString())}</td><td>${statusBadge(j.status)}</td><td>${esc(j.filesScanned)}</td><td>${esc(j.filesChanged)}</td><td>${esc(j.filesDeleted)}</td><td>${esc(j.error||'—')}</td></tr>`).join('')||'<tr><td class="empty" colspan="6">No indexing jobs yet.</td></tr>'; $('traces').innerHTML=traces.map(t=>`<tr><td>${esc(new Date(t.createdUtc).toLocaleString())}</td><td class="trace-tool">${esc(t.tool)}</td><td>${esc(t.query)}</td><td>${esc(t.candidateCount)}</td><td>${esc(t.latencyMs)} ms</td></tr>`).join('')||'<tr><td class="empty" colspan="5">No query traces yet.</td></tr>'; } catch(e) { $('message').className='error'; $('message').textContent='Unable to refresh dashboard data. Check that the engine is running.'; } }
