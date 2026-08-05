@@ -90,6 +90,7 @@ static void ConfigureServices(IServiceCollection services, IConfiguration config
     services.AddSingleton<LocalFolderSourceSnapshotProvider>();
     services.AddSingleton<LocalGitCommitSourceSnapshotProvider>();
     services.AddSingleton<ISourceSnapshotProvider, LocalSourceSnapshotProvider>();
+    services.AddHttpClient<IEmbeddingProvider, OllamaEmbeddingProvider>();
     services.AddSingleton<NativeFolderPicker>();
     services.AddSingleton<ICodeContextEngine, CodeContextEngineService>();
     services.AddSingleton<InProcessIndexJobQueue>();

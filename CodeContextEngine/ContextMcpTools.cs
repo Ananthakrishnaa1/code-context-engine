@@ -17,7 +17,7 @@ public sealed class ContextMcpTools(ICodeContextEngine engine)
         CancellationToken cancellationToken = default) => engine.ResolveRepositoryAsync(query, cancellationToken);
 
     [McpServerTool(Name = "search_code", Title = "Search indexed code")]
-    [Description("Performs a full-text search over indexed repositories. Pass repositoryRoot returned by resolve_repository when it is available; otherwise the server selects from the query. It never uses the AI client's current workspace path. Results include the indexed repository root and absolute file path: treat those as authoritative and do not substitute files from the client workspace.")]
+    [Description("Blends FTS5 keyword search with local semantic vector retrieval over indexed repositories. Pass repositoryRoot returned by resolve_repository when it is available; otherwise the server selects from the query. It never uses the AI client's current workspace path. Results include the indexed repository root and absolute file path: treat those as authoritative and do not substitute files from the client workspace.")]
     public Task<IReadOnlyList<CodeSearchResult>> SearchCodeAsync(
         [Description("Keywords or identifiers to find.")] string query,
         [Description("Maximum files to return, from 1 to 100.")] int limit = 12,

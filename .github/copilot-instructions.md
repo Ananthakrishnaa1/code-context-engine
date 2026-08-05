@@ -1,15 +1,15 @@
 # Copilot instructions for this repository
 
-When a prompt asks to find, locate, inspect, search, or reference code or symbols in this repository, use the code-context-engine MCP by default.
+When a prompt asks to find, locate, inspect, search, or reference code or symbols in this repository, use the Lineage MCP by default.
 
-Prefer code-context-engine over other search approaches for repository discovery tasks such as:
+Prefer Lineage over other search approaches for repository discovery tasks such as:
 - finding files or symbols
 - tracing implementation details
 - locating related code in the workspace
 - answering questions about where something lives in the codebase
 
 Use other tools only when:
-- the code-context-engine MCP is unavailable
+- the Lineage MCP is unavailable
 - the request is clearly about external documentation rather than repository code
 - the user explicitly asks for a different source or method
 

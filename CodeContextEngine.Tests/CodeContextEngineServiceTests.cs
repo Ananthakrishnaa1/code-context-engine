@@ -24,7 +24,7 @@ public sealed class CodeContextEngineServiceTests : IAsyncLifetime
         await File.WriteAllTextAsync(Path.Combine(_workspace, "MainWindow.xaml.cs"), "namespace Demo; public partial class MainWindow { public void Save_Click() { } public void Save_MouseDown() { } }");
         await File.WriteAllTextAsync(Path.Combine(_workspace, "Ignored.cs"), "namespace Demo; public sealed class ShouldNotBeIndexed { }");
         var options = Options.Create(new EngineOptions { DatabasePath = Path.Combine(_workspace, "index", "engine.db") });
-        _engine = new CodeContextEngineService(new SqliteIndexStore(options), new LocalFolderSourceSnapshotProvider(), options, NullLogger<CodeContextEngineService>.Instance);
+        _engine = new CodeContextEngineService(new SqliteIndexStore(options), new LocalFolderSourceSnapshotProvider(), new DisabledEmbeddingProvider(), options, NullLogger<CodeContextEngineService>.Instance);
         await _engine.IndexPathAsync(_workspace);
         Directory.CreateDirectory(_secondWorkspace);
         await File.WriteAllTextAsync(Path.Combine(_secondWorkspace, "Warehouse.cs"), "namespace Warehouse; public sealed class WarehouseService { public void Receive() { } }");
@@ -231,7 +231,7 @@ public sealed class CodeContextEngineServiceTests : IAsyncLifetime
         Directory.CreateDirectory(snapshotRoot);
         await File.WriteAllTextAsync(Path.Combine(snapshotRoot, "SnapshotOnly.cs"), "namespace Snapshot; public sealed class SnapshotOnlyService { }");
         var options = Options.Create(new EngineOptions { DatabasePath = Path.Combine(_workspace, "snapshot-index", "engine.db") });
-        var engine = new CodeContextEngineService(new SqliteIndexStore(options), new FixedSnapshotProvider(snapshotRoot), options, NullLogger<CodeContextEngineService>.Instance);
+        var engine = new CodeContextEngineService(new SqliteIndexStore(options), new FixedSnapshotProvider(snapshotRoot), new DisabledEmbeddingProvider(), options, NullLogger<CodeContextEngineService>.Instance);
         var repository = await engine.RegisterRepositoryAsync(new RepositoryRegistration(registeredRoot));
 
         await engine.IndexAsync(repository.Id);
@@ -271,7 +271,7 @@ public sealed class CodeContextEngineServiceTests : IAsyncLifetime
         var commit = (await RunGitAsync(gitRoot, "rev-parse", "HEAD")).Trim();
         await File.WriteAllTextAsync(Path.Combine(gitRoot, "Dirty.cs"), "namespace Snapshot; public sealed class DirtyWorkingTreeOnly { }");
         var options = Options.Create(new EngineOptions { DatabasePath = Path.Combine(_workspace, "git-snapshot-index", "engine.db") });
-        var engine = new CodeContextEngineService(new SqliteIndexStore(options), new LocalGitCommitSourceSnapshotProvider(), options, NullLogger<CodeContextEngineService>.Instance);
+        var engine = new CodeContextEngineService(new SqliteIndexStore(options), new LocalGitCommitSourceSnapshotProvider(), new DisabledEmbeddingProvider(), options, NullLogger<CodeContextEngineService>.Instance);
         var repository = await engine.RegisterRepositoryAsync(new RepositoryRegistration(gitRoot, SourceMode: RepositorySourceMode.GitCommit, Revision: "HEAD"));
 
         var result = await engine.IndexAsync(repository.Id);
@@ -281,6 +281,19 @@ public sealed class CodeContextEngineServiceTests : IAsyncLifetime
         Assert.Empty(await engine.FindSymbolsAsync(gitRoot, "DirtyWorkingTreeOnly"));
         Assert.Equal(commit, result.Job.SourceRevision);
         Assert.Equal(commit, refreshedRepository.LastIndexedRevision);
+    }
+
+    [Fact]
+    public async Task Blends_semantic_results_when_fts5_has_no_matching_terms()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_workspace, "Payments.cs"), "namespace Demo; public sealed class ChargeProcessor { public void CapturePayment() { } }");
+        var options = Options.Create(new EngineOptions { DatabasePath = Path.Combine(_workspace, "semantic-index", "engine.db") });
+        var engine = new CodeContextEngineService(new SqliteIndexStore(options), new LocalFolderSourceSnapshotProvider(), new DeterministicEmbeddingProvider(), options, NullLogger<CodeContextEngineService>.Instance);
+
+        await engine.IndexPathAsync(_workspace);
+        var results = await engine.SearchCodeAsync(_workspace, "purchase collection");
+
+        Assert.Contains(results, result => result.Path == "Payments.cs");
     }
 
     public Task DisposeAsync()
@@ -294,6 +307,15 @@ public sealed class CodeContextEngineServiceTests : IAsyncLifetime
     {
         public Task<SourceSnapshot> GetSnapshotAsync(RepositoryRecord repository, CancellationToken cancellationToken = default) => Task.FromResult(new SourceSnapshot(rootPath, "test-snapshot"));
         public ValueTask ReleaseSnapshotAsync(SourceSnapshot snapshot, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+    }
+
+    private sealed class DeterministicEmbeddingProvider : IEmbeddingProvider
+    {
+        public bool IsEnabled => true;
+        public string Model => "test-embedding";
+        public Task<float[]?> CreateEmbeddingAsync(string input, CancellationToken cancellationToken) =>
+            Task.FromResult<float[]?>(input.Contains("CapturePayment", StringComparison.OrdinalIgnoreCase)
+                || input.Contains("purchase collection", StringComparison.OrdinalIgnoreCase) ? [1, 0] : [0, 1]);
     }
 
     private static async Task<string> RunGitAsync(string rootPath, params string[] arguments)

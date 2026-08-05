@@ -44,6 +44,10 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options) : IIndexSt
                   SourceSymbolId INTEGER NOT NULL REFERENCES Symbols(Id) ON DELETE CASCADE, TargetName TEXT NOT NULL, Kind TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS IX_Relationships_Repository_Target ON Relationships(RepositoryId, TargetName);
                 CREATE VIRTUAL TABLE IF NOT EXISTS FileSearch USING fts5(Path, Content, tokenize='unicode61');
+                CREATE TABLE IF NOT EXISTS FileEmbeddings (
+                  FileId INTEGER PRIMARY KEY REFERENCES Files(Id) ON DELETE CASCADE,
+                  Model TEXT NOT NULL, Dimensions INTEGER NOT NULL, Vector BLOB NOT NULL, IndexedUtc TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS IX_FileEmbeddings_Model ON FileEmbeddings(Model);
                 CREATE TABLE IF NOT EXISTS IndexJobs (
                   Id INTEGER PRIMARY KEY, RepositoryId INTEGER NOT NULL REFERENCES Repositories(Id) ON DELETE CASCADE, Kind TEXT NOT NULL,
                   Status TEXT NOT NULL, StartedUtc TEXT NOT NULL, CompletedUtc TEXT NULL, FilesScanned INTEGER NOT NULL DEFAULT 0,
@@ -65,7 +69,7 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options) : IIndexSt
             await EnsureRepositoryColumnAsync(connection, "LastIndexedRevision", "TEXT NULL", cancellationToken);
             await EnsureIndexJobsColumnAsync(connection, "SourceRevision", "TEXT NULL", cancellationToken);
             command = connection.CreateCommand();
-            command.CommandText = "UPDATE SchemaInfo SET Version=4 WHERE Id=1 AND Version < 4;";
+            command.CommandText = "UPDATE SchemaInfo SET Version=5 WHERE Id=1 AND Version < 5;";
             await command.ExecuteNonQueryAsync(cancellationToken);
             _initialized = true;
         }
@@ -186,6 +190,7 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options) : IIndexSt
             clearRelationships.CommandText = "DELETE FROM Relationships WHERE RepositoryId=$repo AND SourceSymbolId IN (SELECT Id FROM Symbols WHERE FileId=$file);";
             clearRelationships.Parameters.AddWithValue("$repo", repositoryId); clearRelationships.Parameters.AddWithValue("$file", fileId); await clearRelationships.ExecuteNonQueryAsync(cancellationToken);
             var clearSymbols = connection.CreateCommand(); clearSymbols.Transaction = transaction; clearSymbols.CommandText = "DELETE FROM Symbols WHERE FileId=$file"; clearSymbols.Parameters.AddWithValue("$file", fileId); await clearSymbols.ExecuteNonQueryAsync(cancellationToken);
+            var clearEmbedding = connection.CreateCommand(); clearEmbedding.Transaction = transaction; clearEmbedding.CommandText = "DELETE FROM FileEmbeddings WHERE FileId=$file"; clearEmbedding.Parameters.AddWithValue("$file", fileId); await clearEmbedding.ExecuteNonQueryAsync(cancellationToken);
             var update = connection.CreateCommand(); update.Transaction = transaction;
             update.CommandText = "UPDATE Files SET Hash=$hash,LastWriteUtc=$write,LastIndexedUtc=$indexed WHERE Id=$id"; update.Parameters.AddWithValue("$hash", file.Hash); update.Parameters.AddWithValue("$write", Iso(file.LastWriteUtc)); update.Parameters.AddWithValue("$indexed", Iso(DateTimeOffset.UtcNow)); update.Parameters.AddWithValue("$id", fileId); await update.ExecuteNonQueryAsync(cancellationToken);
             var removeFts = connection.CreateCommand(); removeFts.Transaction = transaction; removeFts.CommandText = "DELETE FROM FileSearch WHERE rowid=$id"; removeFts.Parameters.AddWithValue("$id", fileId); await removeFts.ExecuteNonQueryAsync(cancellationToken);
@@ -212,6 +217,30 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options) : IIndexSt
         await transaction.CommitAsync(cancellationToken);
     }
 
+    public async Task<bool> HasEmbeddingAsync(long repositoryId, string path, string model, CancellationToken cancellationToken)
+    {
+        await using var connection = Open(); await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = "SELECT 1 FROM FileEmbeddings e JOIN Files f ON f.Id=e.FileId WHERE f.RepositoryId=$repo AND f.Path=$path AND e.Model=$model LIMIT 1;";
+        command.Parameters.AddWithValue("$repo", repositoryId); command.Parameters.AddWithValue("$path", path); command.Parameters.AddWithValue("$model", model);
+        return (await command.ExecuteScalarAsync(cancellationToken)) is not null;
+    }
+
+    public async Task UpsertEmbeddingAsync(long repositoryId, string path, string model, IReadOnlyList<float> vector, CancellationToken cancellationToken)
+    {
+        if (vector.Count == 0) return;
+        await using var connection = Open(); await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO FileEmbeddings(FileId,Model,Dimensions,Vector,IndexedUtc)
+            SELECT Id,$model,$dimensions,$vector,$indexed FROM Files WHERE RepositoryId=$repo AND Path=$path
+            ON CONFLICT(FileId) DO UPDATE SET Model=excluded.Model,Dimensions=excluded.Dimensions,Vector=excluded.Vector,IndexedUtc=excluded.IndexedUtc;
+            """;
+        command.Parameters.AddWithValue("$repo", repositoryId); command.Parameters.AddWithValue("$path", path); command.Parameters.AddWithValue("$model", model);
+        command.Parameters.AddWithValue("$dimensions", vector.Count); command.Parameters.AddWithValue("$vector", SerializeVector(vector)); command.Parameters.AddWithValue("$indexed", Iso(DateTimeOffset.UtcNow));
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<int> DeleteMissingFilesAsync(long repositoryId, IReadOnlySet<string> paths, CancellationToken cancellationToken)
     {
         await using var connection = Open(); await connection.OpenAsync(cancellationToken); var command = connection.CreateCommand(); command.CommandText = "SELECT Id,Path FROM Files WHERE RepositoryId=$repo"; command.Parameters.AddWithValue("$repo", repositoryId);
@@ -234,6 +263,23 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options) : IIndexSt
         command.CommandText = "SELECT f.Path,snippet(FileSearch,1,'','', ' … ', 28),bm25(FileSearch),f.LastIndexedUtc FROM FileSearch JOIN Files f ON f.Id=FileSearch.rowid WHERE FileSearch MATCH $query AND f.RepositoryId=$repo ORDER BY bm25(FileSearch) LIMIT $limit;";
         command.Parameters.AddWithValue("$query", ToFtsQuery(query)); command.Parameters.AddWithValue("$repo", repositoryId); command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 100)); var results = new List<CodeSearchResult>(); await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken)) results.Add(new(reader.GetString(0), reader.GetString(1), -reader.GetDouble(2), ParseDate(reader.GetString(3)))); return results;
+    }
+
+    public async Task<IReadOnlyList<CodeSearchResult>> SearchSemanticAsync(long repositoryId, string model, IReadOnlyList<float> queryVector, int limit, CancellationToken cancellationToken)
+    {
+        if (queryVector.Count == 0) return [];
+        await using var connection = Open(); await connection.OpenAsync(cancellationToken);
+        var command = connection.CreateCommand();
+        command.CommandText = "SELECT f.Path,f.LastIndexedUtc,e.Vector FROM FileEmbeddings e JOIN Files f ON f.Id=e.FileId WHERE f.RepositoryId=$repo AND e.Model=$model;";
+        command.Parameters.AddWithValue("$repo", repositoryId); command.Parameters.AddWithValue("$model", model);
+        var results = new List<CodeSearchResult>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var score = CosineSimilarity(queryVector, DeserializeVector((byte[])reader[2]));
+            if (score > 0) results.Add(new CodeSearchResult(reader.GetString(0), string.Empty, score, ParseDate(reader.GetString(1))));
+        }
+        return results.OrderByDescending(result => result.Score).Take(Math.Clamp(limit, 1, 100)).ToArray();
     }
 
     public async Task<IReadOnlyList<SymbolRecord>> FindSymbolsAsync(long repositoryId, string name, int limit, CancellationToken cancellationToken)
@@ -340,6 +386,23 @@ public sealed class SqliteIndexStore(IOptions<EngineOptions> options) : IIndexSt
     private static string NormalizeRoot(string rootPath) { var full = Path.GetFullPath(rootPath); if (!Directory.Exists(full)) throw new DirectoryNotFoundException($"Repository root does not exist: {full}"); return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
     private static string ToFtsQuery(string query) { var terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(term => new string(term.Where(char.IsLetterOrDigit).ToArray())).Where(term => term.Length > 0).Take(12).ToArray(); if (terms.Length == 0) throw new ArgumentException("Query must contain at least one letter or digit.", nameof(query)); return string.Join(" AND ", terms.Select(term => $"\"{term.Replace("\"", string.Empty, StringComparison.Ordinal)}\"*")); }
     private static string EscapeLike(string value) => value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("%", "\\%", StringComparison.Ordinal).Replace("_", "\\_", StringComparison.Ordinal);
+    private static byte[] SerializeVector(IReadOnlyList<float> vector)
+    {
+        var values = vector.ToArray(); var bytes = new byte[values.Length * sizeof(float)];
+        Buffer.BlockCopy(values, 0, bytes, 0, bytes.Length); return bytes;
+    }
+    private static float[] DeserializeVector(byte[] bytes)
+    {
+        if (bytes.Length == 0 || bytes.Length % sizeof(float) != 0) return [];
+        var values = new float[bytes.Length / sizeof(float)]; Buffer.BlockCopy(bytes, 0, values, 0, bytes.Length); return values;
+    }
+    private static double CosineSimilarity(IReadOnlyList<float> left, IReadOnlyList<float> right)
+    {
+        if (left.Count == 0 || left.Count != right.Count) return 0;
+        double dot = 0, leftMagnitude = 0, rightMagnitude = 0;
+        for (var index = 0; index < left.Count; index++) { dot += left[index] * right[index]; leftMagnitude += left[index] * left[index]; rightMagnitude += right[index] * right[index]; }
+        return leftMagnitude <= 0 || rightMagnitude <= 0 ? 0 : dot / Math.Sqrt(leftMagnitude * rightMagnitude);
+    }
     private static string Iso(DateTimeOffset value) => value.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
     private static DateTimeOffset ParseDate(string value) => DateTimeOffset.Parse(value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal);
 }

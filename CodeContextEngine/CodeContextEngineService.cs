@@ -15,7 +15,7 @@ using Microsoft.Extensions.Options;
 namespace CodeContextEngine;
 
 /// <summary>Indexes C# and XAML into a persistent symbol graph and assembles bounded, task-focused context.</summary>
-public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotProvider sourceSnapshots, IOptions<EngineOptions> options, ILogger<CodeContextEngineService> logger) : ICodeContextEngine
+public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotProvider sourceSnapshots, IEmbeddingProvider embeddings, IOptions<EngineOptions> options, ILogger<CodeContextEngineService> logger) : ICodeContextEngine
 {
     private readonly EngineOptions _options = options.Value;
     private readonly SemaphoreSlim _indexLock = new(1, 1);
@@ -69,16 +69,18 @@ public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotP
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var existing = await store.GetFileAsync(repositoryId, source.RelativePath, cancellationToken);
+                var needsEmbedding = embeddings.IsEnabled && !await store.HasEmbeddingAsync(repositoryId, source.RelativePath, embeddings.Model, cancellationToken);
                 // Code-behind symbols carry a relationship to their paired XAML file. Rebuild every conventional
                 // code-behind file even when its hash is unchanged so adding, removing, or editing markup cannot
                 // leave a stale link behind.
                 if (existing?.Hash == source.Hash && !IsXamlCodeBehind(source) && !codeBehindXaml.ContainsKey(source.RelativePath)
-                    && (!IsCSharpSource(source) || !refreshCSharpForProjectChange)) continue;
+                    && (!IsCSharpSource(source) || !refreshCSharpForProjectChange) && !needsEmbedding) continue;
 
                 var symbols = IsCSharpSource(source)
                     ? ExtractSymbols(semanticModels[source.RelativePath], codeBehindXaml.GetValueOrDefault(source.RelativePath))
                     : ExtractXamlSymbols(xamlDocuments[source.RelativePath]);
                 await store.UpsertFileAsync(repositoryId, new IndexedFile(source.RelativePath, source.Hash, source.LastWriteUtc, source.Content, symbols), cancellationToken);
+                await IndexEmbeddingAsync(repositoryId, source, cancellationToken);
                 changed++;
             }
 
@@ -110,7 +112,7 @@ public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotP
     public async Task<IReadOnlyList<CodeSearchResult>> SearchCodeAsync(string? repositoryRoot, string query, int limit = 12, CancellationToken cancellationToken = default)
     {
         var repository = await RequireRepositoryAsync(repositoryRoot, query, cancellationToken); var clock = Stopwatch.StartNew();
-        var result = (await store.SearchAsync(repository.Id, query, limit, cancellationToken)).Select(item => WithRepository(item, repository)).ToArray();
+        var result = (await HybridSearchAsync(repository.Id, query, limit, cancellationToken)).Select(item => WithRepository(item, repository)).ToArray();
         await TraceAsync(repository.Id, "search_code", query, result.Length, result.Length, 0, clock.ElapsedMilliseconds, new { limit }, cancellationToken);
         return result;
     }
@@ -187,7 +189,7 @@ public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotP
             if (!string.IsNullOrWhiteSpace(await store.GetFileContentAsync(repository.Id, path, cancellationToken)))
                 candidates.Add(new CodeSearchResult(path, string.Empty, double.MaxValue, DateTimeOffset.UtcNow));
         }
-        candidates.AddRange(await store.SearchAsync(repository.Id, task, 24, cancellationToken));
+        candidates.AddRange(await HybridSearchAsync(repository.Id, task, 24, cancellationToken));
         candidates = candidates
             .GroupBy(candidate => candidate.Path, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.OrderByDescending(candidate => candidate.Score).First())
@@ -199,7 +201,7 @@ public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotP
             // AND semantics, so retry individual meaningful terms to build useful context rather than returning none.
             var fallbackCandidates = new List<CodeSearchResult>();
             foreach (var term in ExtractRepositorySelectionTerms(task))
-                fallbackCandidates.AddRange(await store.SearchAsync(repository.Id, term, 6, cancellationToken));
+                fallbackCandidates.AddRange(await HybridSearchAsync(repository.Id, term, 6, cancellationToken));
             candidates = fallbackCandidates
                 .GroupBy(candidate => candidate.Path, StringComparer.OrdinalIgnoreCase)
                 .Select(group => group.OrderByDescending(candidate => candidate.Score).First())
@@ -350,6 +352,95 @@ public sealed class CodeContextEngineService(IIndexStore store, ISourceSnapshotP
             frontier = next.Take(100).ToArray();
         }
         return all;
+    }
+
+    private async Task IndexEmbeddingAsync(long repositoryId, SourceDocument source, CancellationToken cancellationToken)
+    {
+        if (!embeddings.IsEnabled) return;
+
+        var maximumCharacters = Math.Max(256, _options.EmbeddingMaximumCharacters);
+        var content = source.Content.Length <= maximumCharacters ? source.Content : source.Content[..maximumCharacters];
+        // Keep the path with the source so queries such as "checkout handler" can match both file intent and code.
+        var input = $"Path: {source.RelativePath}\n\n{content}";
+        try
+        {
+            var vector = await embeddings.CreateEmbeddingAsync(input, cancellationToken);
+            if (vector is { Length: > 0 })
+                await store.UpsertEmbeddingAsync(repositoryId, source.RelativePath, embeddings.Model, vector, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception)
+        {
+            // Embeddings enrich the index but must not prevent the FTS/symbol index from being usable offline.
+            logger.LogWarning(exception, "Unable to embed {Path}; keyword retrieval remains available.", source.RelativePath);
+        }
+    }
+
+    private async Task<IReadOnlyList<CodeSearchResult>> HybridSearchAsync(long repositoryId, string query, int limit, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(query)) throw new ArgumentException("A search query is required.", nameof(query));
+        limit = Math.Clamp(limit, 1, 100);
+
+        IReadOnlyList<CodeSearchResult> fullText = [];
+        try
+        {
+            fullText = await store.SearchAsync(repositoryId, query, Math.Max(limit, 24), cancellationToken);
+        }
+        catch (ArgumentException)
+        {
+            // FTS5 deliberately rejects punctuation-only queries; an embedding can still be useful for prose.
+        }
+
+        IReadOnlyList<CodeSearchResult> semantic = [];
+        if (embeddings.IsEnabled)
+            try
+            {
+                var queryVector = await embeddings.CreateEmbeddingAsync(query, cancellationToken);
+                if (queryVector is { Length: > 0 })
+                    semantic = await store.SearchSemanticAsync(repositoryId, embeddings.Model, queryVector, Math.Max(limit, 24), cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception exception)
+            {
+                logger.LogDebug(exception, "Semantic search unavailable; using FTS5 results only.");
+            }
+
+        return MergeHybridResults(fullText, semantic, limit);
+    }
+
+    private static IReadOnlyList<CodeSearchResult> MergeHybridResults(
+        IReadOnlyList<CodeSearchResult> fullText,
+        IReadOnlyList<CodeSearchResult> semantic,
+        int limit)
+    {
+        // Reciprocal-rank fusion avoids comparing FTS BM25 and cosine values directly while favouring files
+        // supported by both retrieval methods. Keyword matches receive a small tie-breaking preference.
+        var merged = new Dictionary<string, (CodeSearchResult Result, double Score)>(StringComparer.OrdinalIgnoreCase);
+        Add(fullText, 1.0);
+        Add(semantic, 0.9);
+        return merged.Values
+            .OrderByDescending(value => value.Score)
+            .ThenBy(value => value.Result.Path, StringComparer.OrdinalIgnoreCase)
+            .Take(Math.Clamp(limit, 1, 100))
+            .Select(value => value.Result with { Score = value.Score })
+            .ToArray();
+
+        void Add(IReadOnlyList<CodeSearchResult> results, double weight)
+        {
+            for (var index = 0; index < results.Count; index++)
+            {
+                var item = results[index];
+                var contribution = weight / (60 + index + 1);
+                if (merged.TryGetValue(item.Path, out var existing))
+                {
+                    var preferred = string.IsNullOrWhiteSpace(existing.Result.Snippet) && !string.IsNullOrWhiteSpace(item.Snippet)
+                        ? item
+                        : existing.Result;
+                    merged[item.Path] = (preferred, existing.Score + contribution);
+                }
+                else merged[item.Path] = (item, contribution);
+            }
+        }
     }
 
     private async Task TraceAsync(long repositoryId, string tool, string query, int candidates, int selected, int tokens, long elapsed, object details, CancellationToken ct, string? id = null) =>

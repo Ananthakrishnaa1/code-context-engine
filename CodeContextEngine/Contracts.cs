@@ -33,9 +33,12 @@ public interface IIndexStore
     Task<string?> GetProjectConfigurationHashAsync(long repositoryId, CancellationToken cancellationToken);
     Task SetProjectConfigurationHashAsync(long repositoryId, string? hash, CancellationToken cancellationToken);
     Task UpsertFileAsync(long repositoryId, IndexedFile file, CancellationToken cancellationToken);
+    Task<bool> HasEmbeddingAsync(long repositoryId, string path, string model, CancellationToken cancellationToken);
+    Task UpsertEmbeddingAsync(long repositoryId, string path, string model, IReadOnlyList<float> vector, CancellationToken cancellationToken);
     Task<int> DeleteMissingFilesAsync(long repositoryId, IReadOnlySet<string> paths, CancellationToken cancellationToken);
     Task<IndexJobRecord> CompleteJobAsync(IndexJobRecord job, int scanned, int changed, int deleted, Exception? error, string? sourceRevision, CancellationToken cancellationToken);
     Task<IReadOnlyList<CodeSearchResult>> SearchAsync(long repositoryId, string query, int limit, CancellationToken cancellationToken);
+    Task<IReadOnlyList<CodeSearchResult>> SearchSemanticAsync(long repositoryId, string model, IReadOnlyList<float> queryVector, int limit, CancellationToken cancellationToken);
     Task<IReadOnlyList<SymbolRecord>> FindSymbolsAsync(long repositoryId, string name, int limit, CancellationToken cancellationToken);
     Task<IReadOnlyList<SymbolRecord>> FindReferenceSymbolsAsync(long repositoryId, string target, int limit, CancellationToken cancellationToken);
     Task<IReadOnlyList<RelationshipRecord>> GetRelationsAsync(long repositoryId, string sourceOrTarget, int limit, CancellationToken cancellationToken);

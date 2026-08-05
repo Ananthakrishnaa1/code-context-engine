@@ -224,7 +224,7 @@ The engine also records selected files, estimated tokens, candidate count, and l
 | C# and XAML indexing | Source scanning with generated/build output exclusions. |
 | Project-aware semantic and markup analysis | MSBuildWorkspace-resolved C# types, methods, properties, inheritance, implementations, and method calls across project references; XAML views, named elements, bindings, event handlers, and code-behind links. |
 | Relationship graph | Calls, inheritance, implementation, and bounded dependency traversal. |
-| Hybrid retrieval | SQLite FTS5 keyword search plus symbol and relationship lookup. |
+| Hybrid retrieval | FTS5 keyword search blended with local Ollama vector similarity, plus symbol and relationship lookup. |
 | Context assembly | Ranked snippets constrained by an explicit token budget. |
 | Explainability | Query traces with candidates, selected files, latency, and token estimates. |
 | Operations dashboard | Repository registration, indexing status, health, traces, and sessions. |
@@ -237,6 +237,22 @@ The engine also records selected files, estimated tokens, candidate count, and l
 - .NET SDK 9 or later
 - A C# repository, optionally with WPF-style `.xaml` and `.xaml.cs` files, to index
 - Codex or VS Code with GitHub Copilot Chat for MCP-assisted workflows
+- [Ollama](https://ollama.com/) with the configured embedding model for semantic retrieval (the default is `qwen3-embedding:latest`)
+
+### Semantic retrieval
+
+Semantic retrieval is enabled by default and uses Ollama's local `/api/embed` endpoint. File embeddings are stored in SQLite and combined with FTS5 using reciprocal-rank fusion, so exact identifiers remain strong while natural-language requests can find related code. The first re-index after enabling it backfills embeddings; later indexing only embeds changed or previously unembedded files.
+
+The default configuration is local-only:
+
+```json
+"SemanticSearchEnabled": true,
+"OllamaEndpoint": "http://127.0.0.1:11434",
+"EmbeddingModel": "qwen3-embedding:latest",
+"EmbeddingMaximumCharacters": 8000
+```
+
+Set `SemanticSearchEnabled` to `false` to use FTS5 alone. If Ollama is unavailable, indexing and search continue with keyword retrieval; the vector layer is skipped until it is reachable again.
 
 ```bash
 dotnet --version
@@ -337,7 +353,7 @@ Every `search_code`, `find_symbol`, and relationship result includes the indexed
 Keep the engine running, then add a global MCP server in **Settings → MCP servers → Add server**:
 
 ```text
-Name: code-context-engine
+Name: Lineage
 URL:  http://127.0.0.1:7071/mcp
 Transport: Streamable HTTP
 ```
@@ -361,7 +377,7 @@ You can configure the server globally through **MCP: Add Server**, or create `.v
 ```json
 {
   "servers": {
-    "code-context-engine": {
+    "Lineage": {
       "type": "http",
       "url": "http://127.0.0.1:7071/mcp"
     }
@@ -369,15 +385,15 @@ You can configure the server globally through **MCP: Add Server**, or create `.v
 }
 ```
 
-Reload VS Code, run **MCP: List Servers**, start `code-context-engine`, and select **Agent** mode in Copilot Chat.
+Reload VS Code, run **MCP: List Servers**, start `Lineage`, and select **Agent** mode in Copilot Chat.
 
 > A workspace-level `.vscode/mcp.json` is only discovered relative to the folder opened in VS Code. Choose **Global** in the MCP UI if you want the server available across workspaces.
 
 ### Enforce MCP-only repository research in VS Code
 
-This repository includes a custom VS Code agent at [`.github/agents/code-context-research.agent.md`](.github/agents/code-context-research.agent.md). Select **Code Context Research** from the Copilot Chat agent picker for repository questions. Its tool set contains only `code-context-engine/*`, so Copilot cannot fall back to workspace search, file reads, terminal commands, or built-in codebase tools.
+This repository includes a custom VS Code agent at [`.github/agents/code-context-research.agent.md`](.github/agents/code-context-research.agent.md). Select **Code Context Research** from the Copilot Chat agent picker for repository questions. Its tool set contains only `Lineage/*`, so Copilot cannot fall back to workspace search, file reads, terminal commands, or built-in codebase tools.
 
-The agent is workspace-scoped by default. To use it in every VS Code workspace, copy the file to `~/.copilot/agents/`, or configure VS Code's `chat.agentFilesLocations` setting to include this repository's `.github/agents` folder. Ensure the `code-context-engine` MCP server is enabled globally; if it is unavailable, the agent reports that condition instead of searching the open workspace.
+The agent is workspace-scoped by default. To use it in every VS Code workspace, copy the file to `~/.copilot/agents/`, or configure VS Code's `chat.agentFilesLocations` setting to include this repository's `.github/agents` folder. Ensure the `Lineage` MCP server is enabled globally; if it is unavailable, the agent reports that condition instead of searching the open workspace.
 
 ### Stdio mode
 
@@ -468,7 +484,6 @@ The reference architecture is documented in [Comprehensive_Code_Context_Engine_A
 
 ## Roadmap
 
-- Semantic/vector retrieval alongside FTS5.
 - Cross-language analyzers.
 - Rich graph visualization and comparative ranking experiments.
 - Authentication, RBAC, encrypted-at-rest storage, audit retention policy, and enterprise deployment controls.
